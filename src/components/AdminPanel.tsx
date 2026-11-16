@@ -94,6 +94,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onLogout, adminEmail }) 
   const [viewMode, setViewMode] = useState<AdminTab>(() => readAdminParams().tab);
   const [selectedId, setSelectedId] = useState<string | null>(() => readAdminParams().id);
   const [isNotifOpen, setIsNotifOpen] = useState(false);
+  const notifRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isNotifOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
+        setIsNotifOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsNotifOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isNotifOpen]);
 
   // Search & Filter state (initialized from URL deep-link when present)
   const [searchQuery, setSearchQuery] = useState(() => readAdminParams().q);
@@ -908,7 +927,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onLogout, adminEmail }) 
   return (
     <div className="min-h-screen bg-editorial-cream text-stone-900" id="admin-panel-master">
       {/* Top Navbar — Luzie Trusted HR identity */}
-      <nav className="no-print sticky top-0 z-50 bg-white border-b border-editorial-border shadow-xs h-16 flex items-center justify-between px-6 berkas-stripe">
+      <nav className="no-print sticky top-0 z-50 overflow-visible bg-white border-b border-editorial-border shadow-xs h-16 flex items-center justify-between px-6 berkas-stripe">
         {/* Left Side: Brand Logo */}
         <div className="flex items-center space-x-8">
           <div className="flex items-center space-x-2.5 select-none">
@@ -1021,10 +1040,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onLogout, adminEmail }) 
           </div>
 
           {/* Status Indicators & Action Icons */}
-          <div className="flex items-center space-x-3.5 text-stone-500 relative">
+          <div ref={notifRef} className="flex items-center space-x-3.5 text-stone-500 relative">
             {/* Interactive Notifications Dial */}
-            <button 
-              onClick={() => setIsNotifOpen(!isNotifOpen)}
+            <button
+              type="button"
+              onClick={() => setIsNotifOpen((prev) => !prev)}
+              aria-expanded={isNotifOpen}
+              aria-label="Notifikasi Tindak Lanjut"
               className={`h-9 w-9 rounded-full transition-all flex items-center justify-center relative cursor-pointer ${
                 isNotifOpen ? 'bg-brand-50 text-brand-700' : 'hover:bg-stone-100'
               }`} 
@@ -1046,21 +1068,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onLogout, adminEmail }) 
 
             {/* Notifications Dropdown menu */}
             {isNotifOpen && (
-              <div className="absolute right-0 top-11 w-80 bg-white rounded-2xl border border-stone-200 shadow-xl p-4 z-[99] text-xs font-sans space-y-3.5 text-stone-700 animate-in fade-in slide-in-from-top-2 duration-150">
+              <div className="absolute -right-12 sm:right-0 top-12 w-80 max-w-[calc(100vw-2rem)] bg-white rounded-2xl border border-stone-200 shadow-xl p-4 z-[99] text-xs font-sans space-y-3.5 text-stone-700 animate-scale-in origin-top-right">
                 <div className="flex items-center justify-between border-b border-stone-100 pb-2">
                   <div className="flex items-center space-x-2">
                     <span className="h-2 w-2 rounded-full bg-red-500 animate-pulse"></span>
                     <h4 className="font-extrabold text-stone-900">Perlu Tindakan ({notificationList.length})</h4>
                   </div>
-                  <button 
+                  <button
+                    type="button"
                     onClick={() => setIsNotifOpen(false)}
-                    className="p-1 hover:bg-stone-100 rounded-lg text-stone-400 hover:text-stone-700 transition-colors"
+                    aria-label="Tutup notifikasi"
+                    className="p-1 hover:bg-stone-100 rounded-lg text-stone-400 hover:text-stone-700 transition-colors cursor-pointer"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
 
-                <div className="max-h-64 overflow-y-auto space-y-2.5 divide-y divide-stone-50 pr-1">
+                <div className="max-h-80 overflow-y-auto space-y-2.5 divide-y divide-stone-50 pr-1">
                   {notificationList.length === 0 ? (
                     <div className="py-8 flex flex-col items-center justify-center text-center space-y-2">
                       <div className="h-10 w-10 bg-green-50 text-green-600 rounded-full flex items-center justify-center border border-green-100">

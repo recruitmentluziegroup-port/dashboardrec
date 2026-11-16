@@ -184,19 +184,21 @@ body {
 }
 
 /* Luzie identity — berkas stripe (signature 3px amber→brand→ink top rule) */
-.berkas-stripe {
-  position: relative;
-  overflow: hidden;
-}
-.berkas-stripe::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 3px;
-  background: linear-gradient(to right, #F59E0B, #C2410C, #1A1F2E);
-  z-index: 2;
+@layer components {
+  .berkas-stripe {
+    position: relative;
+    overflow: hidden;
+  }
+  .berkas-stripe::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+    background: linear-gradient(to right, #F59E0B, #C2410C, #1A1F2E);
+    z-index: 2;
+  }
 }
 
 /* Accessible focus — visible in light mode + Windows High Contrast */
