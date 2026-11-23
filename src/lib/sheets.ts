@@ -37,7 +37,9 @@ const HEADERS = [
   'Sumber Info Lowongan', 'Keterangan Sumber',
   // BM/BN — appended 2026-10. Headers must be typed manually into the live Sheet
   // (ensureHeaders() only writes when A1 is empty, so it will not add these).
-  'Posisi Anak Ke', 'Jumlah Saudara Kandung'
+  'Posisi Anak Ke', 'Jumlah Saudara Kandung',
+  // BO — appended 2026-11 for internal rejection reason notes
+  'Catatan / Alasan Tidak Lolos'
 ];
 
 let sheetsClient: any = null;
@@ -208,7 +210,9 @@ function applicantToRow(app: Applicant): any[] {
     app.keteranganSumber || '',
     // BM/BN — appended 2026-10; short historical rows fall back to blank
     app.anakKe || '',
-    app.jumlahSaudara || ''
+    app.jumlahSaudara || '',
+    // BO — appended 2026-11; short historical rows fall back to blank
+    app.alasanTidakLolos || ''
   ];
 }
 
@@ -291,7 +295,9 @@ function rowToApplicant(row: any[]): Applicant {
     keteranganSumber: row[63] || '',
     // BM/BN — appended 2026-10; short historical rows fall back to blank
     anakKe: row[64] || '',
-    jumlahSaudara: row[65] || ''
+    jumlahSaudara: row[65] || '',
+    // BO — appended 2026-11; short historical rows fall back to blank
+    alasanTidakLolos: row[66] || ''
   };
 }
 
@@ -445,6 +451,11 @@ export async function getRowById(id: string): Promise<Applicant | null> {
 }
 
 export async function updateRow(id: string, updatedFields: Partial<Applicant>): Promise<boolean> {
+  const sanitizedFields: Partial<Applicant> = { ...updatedFields };
+  if ('alasanTidakLolos' in sanitizedFields) {
+    sanitizedFields.alasanTidakLolos = String(sanitizedFields.alasanTidakLolos ?? '').trim().slice(0, 500);
+  }
+
   const sheets = getSheetsClient();
   const spreadsheetId = process.env.GOOGLE_SHEET_ID;
 
@@ -458,7 +469,7 @@ export async function updateRow(id: string, updatedFields: Partial<Applicant>): 
     const current = applicants[index];
     const updated: Applicant = {
       ...current,
-      ...updatedFields,
+      ...sanitizedFields,
       lastUpdated: new Date().toISOString()
     };
     applicants[index] = updated;
@@ -480,7 +491,7 @@ export async function updateRow(id: string, updatedFields: Partial<Applicant>): 
     const current = applicants[index];
     const updated: Applicant = {
       ...current,
-      ...updatedFields,
+      ...sanitizedFields,
       lastUpdated: new Date().toISOString()
     };
 
@@ -504,7 +515,7 @@ export async function updateRow(id: string, updatedFields: Partial<Applicant>): 
     const applicants = await getAllRows();
     const index = applicants.findIndex(a => a.id === id);
     if (index !== -1) {
-      applicants[index] = { ...applicants[index], ...updatedFields, lastUpdated: new Date().toISOString() };
+      applicants[index] = { ...applicants[index], ...sanitizedFields, lastUpdated: new Date().toISOString() };
       cachedApplicants = applicants;
       saveLocalApplicants(applicants);
       return true;

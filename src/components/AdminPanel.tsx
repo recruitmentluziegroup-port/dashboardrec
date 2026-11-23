@@ -11,6 +11,7 @@ import { InterviewModal } from './InterviewModal';
 import { LaporanHarian } from './LaporanHarian';
 import { BudgetIklan } from './BudgetIklan';
 import { AdminEmptyState } from './dashboard/AdminEmptyState';
+import { AdminModal } from './dashboard/AdminModal';
 import { AdminSkeleton } from './dashboard/AdminSkeleton';
 import { BerkasIdChip } from './dashboard/BerkasIdChip';
 import { CommandPalette } from './dashboard/CommandPalette';
@@ -36,6 +37,15 @@ const STATUS_BADGE_CLASS: Record<ApplicationStatus, string> = {
   'Interview HR': 'bg-amber-50 text-amber-800 border border-amber-200',
   'Interview User': 'bg-orange-50 text-brand-700 border border-brand-200',
 };
+
+const REJECTION_REASON_PRESETS = [
+  'Pengalaman belum sesuai',
+  'Kualifikasi / skill belum memenuhi',
+  'Hasil wawancara kurang sesuai',
+  'Domisili / jarak terlalu jauh',
+  'Ekspektasi gaji di luar anggaran',
+  'Tidak hadir / mengundurkan diri',
+] as const;
 
 // Pipeline aging — days waiting in Pending/Reviewed (drives warning chips)
 const agingDays = (c: Applicant): number | null => {
@@ -252,6 +262,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onLogout, adminEmail }) 
   const [saveViewName, setSaveViewName] = useState('');
   // Row overflow menu (single open at a time — keeps Tinjau the only primary CTA)
   const [openRowMenu, setOpenRowMenu] = useState<string | null>(null);
+  // Rejection reason note modal (triggered when setting status to Rejected or editing note)
+  const [rejectModalState, setRejectModalState] = useState<{
+    mode: 'single' | 'bulk' | 'edit-note';
+    targetIds: string[];
+    candidateName?: string;
+    position?: string;
+    note: string;
+  } | null>(null);
+  const [rejectSubmitting, setRejectSubmitting] = useState(false);
 
   const authHeaders = () => {
     const token = localStorage.getItem('luzie_admin_token');
@@ -524,26 +543,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onLogout, adminEmail }) 
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
-  // Bulk status change (single summary toast, reuses single-record PATCH path)
-  const handleBulkStatus = async () => {
-    if (!bulkStatus || selectedIds.length === 0 || bulkWorking) return;
+  // Execute bulk status update (used directly for non-Rejected or after rejection note modal)
+  const executeBulkStatus = async (ids: string[], targetStatus: ApplicationStatus, reasonNote?: string) => {
+    if (ids.length === 0 || bulkWorking) return;
     setBulkWorking(true);
     const token = localStorage.getItem('luzie_admin_token');
     const headers: any = { 'Content-Type': 'application/json' };
     if (token) headers['Authorization'] = `Bearer ${token}`;
     let ok = 0;
-    // Capture prior statuses so a single Undo can restore all of them
-    const prevStatuses = new Map<string, ApplicationStatus>(
-      candidates.filter(c => selectedSet.has(c.id)).map(c => [c.id, c.status] as [string, ApplicationStatus])
+    const idSet = new Set(ids);
+    const prevSnapshot = new Map<string, { status: ApplicationStatus; reason: string }>(
+      candidates.filter(c => idSet.has(c.id)).map(c => [c.id, { status: c.status, reason: c.alasanTidakLolos || '' }])
     );
-    for (const id of selectedIds) {
+    const cleanedNote = typeof reasonNote === 'string' ? reasonNote.trim().slice(0, 500) : '';
+    const updatedIds = new Set<string>();
+    for (const id of ids) {
+      const prev = prevSnapshot.get(id);
+      const payload: Partial<Applicant> = { status: targetStatus };
+      if (targetStatus === 'Rejected') {
+        payload.alasanTidakLolos = cleanedNote;
+      } else if (prev?.status === 'Rejected') {
+        payload.alasanTidakLolos = '';
+      }
       try {
         const res = await fetch(`/api/admin/applications/${id}`, {
           method: 'PATCH',
           headers,
-          body: JSON.stringify({ status: bulkStatus }),
+          body: JSON.stringify(payload),
         });
-        if (res.ok) ok++;
+        if (res.ok) {
+          ok++;
+          updatedIds.add(id);
+        }
       } catch {
         // counted as failure below
       }
@@ -551,35 +582,66 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onLogout, adminEmail }) 
     if (ok > 0) {
       const now = new Date().toISOString();
       setCandidates((prev) =>
-        prev.map((c) => (selectedSet.has(c.id) ? { ...c, status: bulkStatus as ApplicationStatus, lastUpdated: now } : c))
+        prev.map((c) => {
+          if (!updatedIds.has(c.id)) return c;
+          const nextReason = targetStatus === 'Rejected' ? cleanedNote : c.status === 'Rejected' ? '' : c.alasanTidakLolos;
+          return { ...c, status: targetStatus, alasanTidakLolos: nextReason, lastUpdated: now };
+        })
       );
     }
     setBulkWorking(false);
-    const targetStatus = bulkStatus as ApplicationStatus;
-    if (ok === selectedIds.length) {
+    if (ok === ids.length) {
       toast('success', `${ok} berkas berhasil diubah ke ${STATUS_LABELS[targetStatus]}.`, {
         label: 'Urungkan',
         onClick: () => {
-          for (const [id, prev] of prevStatuses) revertStatus(id, prev);
+          for (const [id, prev] of prevSnapshot) revertStatus(id, prev.status, prev.reason);
         },
       });
     } else {
-      toast('error', `${ok} dari ${selectedIds.length} berkas berhasil diubah. Sisanya gagal tersinkron.`);
+      toast('error', `${ok} dari ${ids.length} berkas berhasil diubah. Sisanya gagal tersinkron.`);
     }
     setSelectedIds([]);
     setBulkStatus('');
+  };
+
+  // Bulk status change (intercepts Rejected to collect an optional rejection reason)
+  const handleBulkStatus = async () => {
+    if (!bulkStatus || selectedIds.length === 0 || bulkWorking) return;
+    if (bulkStatus === 'Rejected') {
+      setRejectModalState({
+        mode: 'bulk',
+        targetIds: [...selectedIds],
+        note: '',
+      });
+      return;
+    }
+    await executeBulkStatus(selectedIds, bulkStatus as ApplicationStatus);
   };
 
   // CSV export of selected rows (triage columns only, not the full 64-col sheet)
   const handleExportSelected = () => {
     const rows = candidates.filter((c) => selectedSet.has(c.id));
     if (rows.length === 0) return;
-    const head = ['ID Berkas', 'Nama Lengkap', 'Jabatan Dituju', 'No. HP', 'Email', 'Status', 'Sumber', 'Tanggal Daftar'];
-    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const head = ['ID Berkas', 'Nama Lengkap', 'Jabatan Dituju', 'No. HP', 'Email', 'Status', 'Alasan Tidak Lolos', 'Sumber', 'Tanggal Daftar'];
+    const esc = (v: unknown) => {
+      const raw = String(v ?? '');
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const lines = [
       head.join(','),
       ...rows.map((c) =>
-        [c.id, c.namaLengkap, c.jabatanDituju, c.noTelp, c.emailPribadi, STATUS_LABELS[c.status], c.sumberInfoLowongan || 'Belum tercatat', c.submissionDate]
+        [
+          c.id,
+          c.namaLengkap,
+          c.jabatanDituju,
+          c.noTelp,
+          c.emailPribadi,
+          STATUS_LABELS[c.status],
+          c.status === 'Rejected' ? (c.alasanTidakLolos || '') : '',
+          c.sumberInfoLowongan || 'Belum tercatat',
+          c.submissionDate,
+        ]
           .map(esc)
           .join(',')
       ),
@@ -620,23 +682,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onLogout, adminEmail }) 
     setHealthFilter('');
   };
 
-  // Revert a single record back to a previous status (Undo path)
-  const revertStatus = async (targetId: string, prevStatus: ApplicationStatus) => {
+  // Revert a single record back to a previous status and note (Undo path)
+  const revertStatus = async (targetId: string, prevStatus: ApplicationStatus, prevReason?: string) => {
     try {
       const token = localStorage.getItem('luzie_admin_token');
       const headers: any = { 'Content-Type': 'application/json' };
       if (token) headers['Authorization'] = `Bearer ${token}`;
+      const payload: Partial<Applicant> = { status: prevStatus };
+      if (prevReason !== undefined) {
+        payload.alasanTidakLolos = prevReason;
+      }
       const res = await fetch(`/api/admin/applications/${targetId}`, {
         method: 'PATCH',
         headers,
-        body: JSON.stringify({ status: prevStatus }),
+        body: JSON.stringify(payload),
       });
       if (res.ok) {
         setCandidates(prev =>
-          prev.map(c => c.id === targetId ? { ...c, status: prevStatus, lastUpdated: new Date().toISOString() } : c)
+          prev.map(c =>
+            c.id === targetId
+              ? {
+                  ...c,
+                  status: prevStatus,
+                  ...(prevReason !== undefined ? { alasanTidakLolos: prevReason } : {}),
+                  lastUpdated: new Date().toISOString(),
+                }
+              : c
+          )
         );
         if (editedRecord && editedRecord.id === targetId) {
-          setEditedRecord(p => p ? { ...p, status: prevStatus } : null);
+          setEditedRecord(p =>
+            p
+              ? {
+                  ...p,
+                  status: prevStatus,
+                  ...(prevReason !== undefined ? { alasanTidakLolos: prevReason } : {}),
+                }
+              : null
+          );
         }
         toast('info', 'Perubahan status dibatalkan — status sebelumnya dipulihkan.');
       } else {
@@ -647,39 +730,121 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onLogout, adminEmail }) 
     }
   };
 
-  // Handle Quick Status Change
-  const handleStatusChange = async (targetId: string, newStatus: ApplicationStatus) => {
+  // Persist status + optional rejection note
+  const executeStatusChange = async (
+    targetId: string,
+    newStatus: ApplicationStatus,
+    alasanTidakLolos?: string,
+    noteOnly?: boolean
+  ): Promise<boolean> => {
     try {
       const token = localStorage.getItem('luzie_admin_token');
       const headers: any = { 'Content-Type': 'application/json' };
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
-      const prevStatus = candidates.find(c => c.id === targetId)?.status;
+      const currentCand = candidates.find(c => c.id === targetId);
+      const prevStatus = currentCand?.status;
+      const prevReason = currentCand?.alasanTidakLolos || '';
+      const cleanedNote = typeof alasanTidakLolos === 'string' ? alasanTidakLolos.trim().slice(0, 500) : '';
+
+      const payload: Partial<Applicant> = noteOnly
+        ? { alasanTidakLolos: cleanedNote }
+        : {
+            status: newStatus,
+            ...(newStatus === 'Rejected'
+              ? { alasanTidakLolos: cleanedNote }
+              : prevStatus === 'Rejected'
+              ? { alasanTidakLolos: '' }
+              : {}),
+          };
+
       const res = await fetch(`/api/admin/applications/${targetId}`, {
         method: 'PATCH',
         headers,
-        body: JSON.stringify({ status: newStatus })
+        body: JSON.stringify(payload)
       });
 
       if (res.ok) {
-        // Update local state locally
+        const now = new Date().toISOString();
+        const nextReason =
+          noteOnly || newStatus === 'Rejected'
+            ? cleanedNote
+            : prevStatus === 'Rejected'
+            ? ''
+            : currentCand?.alasanTidakLolos;
+
         setCandidates(prev =>
-          prev.map(c => c.id === targetId ? { ...c, status: newStatus, lastUpdated: new Date().toISOString() } : c)
+          prev.map(c =>
+            c.id === targetId
+              ? { ...c, status: noteOnly ? c.status : newStatus, alasanTidakLolos: nextReason, lastUpdated: now }
+              : c
+          )
         );
         if (editedRecord && editedRecord.id === targetId) {
-          setEditedRecord(prev => prev ? { ...prev, status: newStatus } : null);
+          setEditedRecord(prev =>
+            prev ? { ...prev, status: noteOnly ? prev.status : newStatus, alasanTidakLolos: nextReason } : null
+          );
         }
-        if (prevStatus && prevStatus !== newStatus) {
+        if (noteOnly) {
+          toast('success', 'Catatan alasan tidak lolos berhasil disimpan.');
+        } else if (prevStatus && prevStatus !== newStatus) {
           toast('success', `Status diubah ke ${STATUS_LABELS[newStatus]}.`, {
             label: 'Urungkan',
-            onClick: () => revertStatus(targetId, prevStatus),
+            onClick: () => revertStatus(targetId, prevStatus, prevReason),
           });
         }
+        return true;
       } else {
         toast('error', 'Gagal memperbaharui status pendaftar.');
+        return false;
       }
     } catch {
       toast('error', 'Kegagalan jaringan saat mengirim data update status.');
+      return false;
+    }
+  };
+
+  // Handle Quick Status Change (opens rejection reason modal when choosing Rejected)
+  const handleStatusChange = async (targetId: string, newStatus: ApplicationStatus) => {
+    if (newStatus === 'Rejected') {
+      const cand = candidates.find(c => c.id === targetId);
+      setRejectModalState({
+        mode: 'single',
+        targetIds: [targetId],
+        candidateName: cand?.namaLengkap || targetId,
+        position: cand ? getOfficialPositionName(cand.jabatanDituju) : '',
+        note: cand?.alasanTidakLolos || '',
+      });
+      return;
+    }
+    await executeStatusChange(targetId, newStatus);
+  };
+
+  const openEditRejectNoteModal = (cand: Applicant) => {
+    setRejectModalState({
+      mode: 'edit-note',
+      targetIds: [cand.id],
+      candidateName: cand.namaLengkap || cand.id,
+      position: getOfficialPositionName(cand.jabatanDituju),
+      note: cand.alasanTidakLolos || '',
+    });
+  };
+
+  const handleConfirmRejectModal = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!rejectModalState || rejectSubmitting) return;
+    setRejectSubmitting(true);
+    try {
+      const { mode, targetIds, note } = rejectModalState;
+      if (mode === 'bulk') {
+        await executeBulkStatus(targetIds, 'Rejected', note);
+        setRejectModalState(null);
+      } else {
+        const ok = await executeStatusChange(targetIds[0], 'Rejected', note, mode === 'edit-note');
+        if (ok) setRejectModalState(null);
+      }
+    } finally {
+      setRejectSubmitting(false);
     }
   };
 
@@ -1612,6 +1777,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onLogout, adminEmail }) 
                                 <span className={`inline-block px-3 py-1 rounded-full text-[10px] font-bold ${STATUS_BADGE_CLASS[c.status]}`}>
                                   {STATUS_LABELS[c.status]}
                                 </span>
+                                {c.status === 'Rejected' && c.alasanTidakLolos && (
+                                  <p
+                                    className="text-[11px] text-stone-500 mt-1 max-w-[190px] truncate"
+                                    title={c.alasanTidakLolos}
+                                  >
+                                    {c.alasanTidakLolos}
+                                  </p>
+                                )}
                               </td>
                               <td className="py-4 px-5 text-center">
                                 <div className="flex items-center justify-center space-x-1">
@@ -1731,6 +1904,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onLogout, adminEmail }) 
                           </span>
                           <AgingChip c={c} />
                         </div>
+                        {c.status === 'Rejected' && c.alasanTidakLolos && (
+                          <p className="text-[11px] text-editorial-red bg-red-50/70 border border-red-100 rounded-lg px-2.5 py-1.5 line-clamp-2">
+                            Alasan: {c.alasanTidakLolos}
+                          </p>
+                        )}
                         <button
                           onClick={() => setSelectedId(c.id)}
                           className="w-full flex items-center justify-center space-x-1.5 border border-stone-200 hover:border-brand-700 hover:text-brand-700 px-3 py-2.5 min-h-[44px] rounded-xl text-xs font-bold transition-all cursor-pointer"
@@ -2487,10 +2665,39 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onLogout, adminEmail }) 
                         </span>
                       </div>
 
+                      {/* Alasan Tidak Lolos box (visible when status is Rejected) */}
+                      {selectedCandidate.status === 'Rejected' && (
+                        <div className="bg-red-50/60 border border-red-200/80 rounded-xl p-3 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-editorial-red">
+                              Alasan Tidak Lolos
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => openEditRejectNoteModal(selectedCandidate)}
+                              className="inline-flex items-center gap-1 text-[11px] font-bold text-brand-700 hover:text-brand-800 hover:underline cursor-pointer"
+                            >
+                              <Edit2 className="h-3 w-3" />
+                              <span>{selectedCandidate.alasanTidakLolos ? 'Ubah' : 'Tambah'}</span>
+                            </button>
+                          </div>
+                          {selectedCandidate.alasanTidakLolos ? (
+                            <p className="text-xs text-stone-800 whitespace-pre-wrap leading-relaxed">
+                              {selectedCandidate.alasanTidakLolos}
+                            </p>
+                          ) : (
+                            <p className="text-[11px] text-stone-500 italic">
+                              Belum ada catatan alasan tidak lolos.
+                            </p>
+                          )}
+                        </div>
+                      )}
+
                       {/* Manage status select box */}
                       <div className="space-y-1.5 pt-2 border-t border-stone-100">
-                        <label className="text-[10px] font-bold uppercase text-stone-500">Ubah Tahapan Pelamar</label>
+                        <label htmlFor="dt-ubah-tahapan" className="text-[10px] font-bold uppercase text-stone-500">Ubah Tahapan Pelamar</label>
                         <select
+                          id="dt-ubah-tahapan"
                           value={selectedCandidate.status}
                           onChange={(e) => handleStatusChange(selectedCandidate.id, e.target.value as ApplicationStatus)}
                           className="w-full bg-stone-50 border border-editorial-border focus:border-brand-700 rounded-lg p-2.5 text-xs font-medium cursor-pointer"
@@ -2503,7 +2710,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onLogout, adminEmail }) 
                           <option value="Rejected">Gugur Seleksi (Rejected)</option>
                         </select>
                         <span className="text-[10px] text-stone-500 block leading-relaxed mt-1">
-                          Merubah opsi diatas akan mengeksekusi sinkronisasi status secara real-time ke Google Sheet.
+                          Memilih Gugur Seleksi akan membuka catatan singkat alasan tidak lolos sebelum disimpan ke Google Sheet.
                         </span>
                       </div>
                     </div>
@@ -2554,6 +2761,110 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onLogout, adminEmail }) 
         onSwitchTab={(tab) => { setViewMode(tab); setSelectedId(null); }}
         onRefresh={() => fetchApplicants()}
       />
+
+      {/* Rejection reason note modal */}
+      <AdminModal
+        open={rejectModalState !== null}
+        onClose={() => { if (!rejectSubmitting) setRejectModalState(null); }}
+        title={rejectModalState?.mode === 'edit-note' ? 'Ubah Catatan Gugur Seleksi' : 'Catatan Gugur Seleksi'}
+        subtitle={
+          rejectModalState?.mode === 'bulk'
+            ? `${rejectModalState.targetIds.length} berkas pelamar akan ditandai Gugur Seleksi`
+            : [rejectModalState?.candidateName, rejectModalState?.position].filter(Boolean).join(' · ')
+        }
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={rejectSubmitting}
+              onClick={() => setRejectModalState(null)}
+              className="px-4 py-2 min-h-[40px] rounded-xl border border-editorial-border text-xs font-bold text-stone-600 hover:bg-stone-100 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              form="reject-reason-form"
+              disabled={rejectSubmitting}
+              className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-xl bg-editorial-red hover:bg-red-800 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {rejectSubmitting ? (
+                <>
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  <span>Menyimpan...</span>
+                </>
+              ) : (
+                <>
+                  <Check className="h-3.5 w-3.5" />
+                  <span>{rejectModalState?.mode === 'edit-note' ? 'Simpan Catatan' : 'Simpan Gugur Seleksi'}</span>
+                </>
+              )}
+            </button>
+          </div>
+        }
+      >
+        <form id="reject-reason-form" onSubmit={handleConfirmRejectModal} className="space-y-4">
+          <div className="space-y-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-stone-500 block">
+              Pilih Cepat (Opsional)
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {REJECTION_REASON_PRESETS.map((preset) => {
+                const currentNote = rejectModalState?.note || '';
+                const selected = currentNote.toLowerCase().includes(preset.toLowerCase());
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => {
+                      setRejectModalState((prev) => {
+                        if (!prev) return prev;
+                        const trimmed = prev.note.trim();
+                        if (!trimmed) return { ...prev, note: preset };
+                        if (trimmed.toLowerCase().includes(preset.toLowerCase())) return prev;
+                        const combined = `${trimmed}, ${preset}`.slice(0, 500);
+                        return { ...prev, note: combined };
+                      });
+                    }}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                      selected
+                        ? 'bg-red-50 text-editorial-red border-red-300'
+                        : 'bg-stone-50 text-stone-700 border-editorial-border hover:bg-stone-100'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label htmlFor="reject-note-input" className="text-[11px] font-bold uppercase tracking-wider text-stone-500">
+                Catatan Alasan Tidak Lolos
+              </label>
+              <span className="text-[10px] font-mono text-stone-400">
+                {(rejectModalState?.note || '').length}/500
+              </span>
+            </div>
+            <textarea
+              id="reject-note-input"
+              rows={3}
+              maxLength={500}
+              value={rejectModalState?.note || ''}
+              onChange={(e) =>
+                setRejectModalState((prev) => (prev ? { ...prev, note: e.target.value } : prev))
+              }
+              placeholder="Tulis catatan kecil mengapa kandidat tidak lolos seleksi (opsional, catatan internal HR)..."
+              className="w-full bg-stone-50 border border-editorial-border focus:border-brand-700 rounded-xl p-3 text-xs text-stone-900 placeholder:text-stone-400 outline-none resize-y"
+            />
+            <p className="text-[11px] text-stone-500 leading-relaxed">
+              Catatan tersimpan di kolom Google Sheet pelamar dan hanya tampil di panel admin HR.
+            </p>
+          </div>
+        </form>
+      </AdminModal>
 
       {/* Destructive confirm (non-blocking, replaces native confirm) */}
       <ConfirmDialog

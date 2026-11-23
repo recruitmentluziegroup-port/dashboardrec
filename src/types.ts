@@ -120,6 +120,7 @@ export interface Applicant {
   submissionDate: string;
   status: ApplicationStatus;
   lastUpdated: string;
+  alasanTidakLolos?: string;
 
   // Step 1: Identitas Pribadi
   namaLengkap: string;
