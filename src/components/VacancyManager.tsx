@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Briefcase, Plus, Trash2, Save, RefreshCw, Layers, MapPin, DollarSign, ListChecks, Check, X, Eye, EyeOff } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Briefcase, Plus, Trash2, Save, RefreshCw, Layers, MapPin, DollarSign, ListChecks, Check, X, Eye, EyeOff, Search } from 'lucide-react';
 import { AdminEmptyState } from './dashboard/AdminEmptyState';
 import { useToast, ConfirmDialog } from './ui/Toast';
 
@@ -45,6 +45,8 @@ export const VacancyManager: React.FC<VacancyManagerProps> = ({
   const [isEditingList, setIsEditingList] = useState(false);
   const [activeTab, setActiveTab] = useState<number | null>(null);
   const [pendingDeleteIdx, setPendingDeleteIdx] = useState<number | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'archived'>('all');
   const toast = useToast();
 
   const isItemArchived = (v: Vacancy) => {
@@ -136,6 +138,8 @@ export const VacancyManager: React.FC<VacancyManagerProps> = ({
     };
     const updated = [...localVacancies, newVac];
     setLocalVacancies(updated);
+    setSearchQuery('');
+    setStatusFilter('all');
     setActiveTab(updated.length - 1);
   };
 
@@ -170,6 +174,29 @@ export const VacancyManager: React.FC<VacancyManagerProps> = ({
 
   // If not editing, display read-only view
   const displayList = isEditingList ? localVacancies : vacancies;
+  const activeCount = useMemo(
+    () => displayList.filter((v) => !isItemArchived(v)).length,
+    [displayList]
+  );
+  const archivedCount = displayList.length - activeCount;
+
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return displayList
+      .map((vac, idx) => ({ vac, idx, isArchived: isItemArchived(vac) }))
+      .filter(({ vac, isArchived }) => {
+        if (statusFilter === 'active' && isArchived) return false;
+        if (statusFilter === 'archived' && !isArchived) return false;
+        if (!q) return true;
+        return (
+          (vac.title || '').toLowerCase().includes(q) ||
+          (vac.category || '').toLowerCase().includes(q) ||
+          (vac.location || '').toLowerCase().includes(q)
+        );
+      });
+  }, [displayList, searchQuery, statusFilter]);
+
+  const isFiltered = searchQuery.trim().length > 0 || statusFilter !== 'all';
   const selectedIdx = activeTab !== null ? activeTab : (displayList.length > 0 ? 0 : null);
   const selectedVacancy = selectedIdx !== null ? displayList[selectedIdx] : null;
   const selectedIsArchived = selectedVacancy ? isItemArchived(selectedVacancy) : false;
@@ -270,24 +297,101 @@ export const VacancyManager: React.FC<VacancyManagerProps> = ({
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-0 border-t border-stone-100">
           {/* Left Navigation Sidepanel */}
-          <div className="lg:col-span-4 border-r border-stone-100 bg-stone-50/50 p-4 space-y-3 max-h-[550px] overflow-y-auto">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-extrabold text-stone-500 uppercase tracking-widest block">Daftar Lowongan ({displayList.length})</span>
-              {isEditingList && (
-                <button
-                  onClick={addVacancy}
-                  className="p-1 hover:bg-stone-200 rounded text-brand-700 font-bold text-[10px] flex items-center space-x-0.5 cursor-pointer"
-                >
-                  <Plus className="h-3 w-3" />
-                  <span>Tambah</span>
-                </button>
-              )}
+          <div className="lg:col-span-4 border-r border-stone-100 bg-stone-50/50 flex flex-col max-h-[550px]">
+            <div className="p-4 pb-3 space-y-2.5 border-b border-stone-100 bg-stone-50/80 shrink-0">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-extrabold text-stone-500 uppercase tracking-widest block">
+                  Daftar Lowongan ({isFiltered ? `${filteredItems.length} / ${displayList.length}` : displayList.length})
+                </span>
+                {isEditingList && (
+                  <button
+                    onClick={addVacancy}
+                    className="p-1 hover:bg-stone-200 rounded text-brand-700 font-bold text-[10px] flex items-center space-x-0.5 cursor-pointer"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>Tambah</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="relative">
+                <Search className="h-3.5 w-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape' && searchQuery) {
+                      setSearchQuery('');
+                    }
+                  }}
+                  placeholder="Cari posisi, kategori, lokasi..."
+                  aria-label="Cari lowongan"
+                  className="w-full bg-white border border-editorial-border focus:border-brand-700 focus:ring-2 focus:ring-brand-100 rounded-xl pl-9 pr-8 py-2 text-xs font-medium text-stone-800 placeholder:text-stone-400 outline-hidden transition-all"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Hapus pencarian"
+                    className="p-1 text-stone-400 hover:text-stone-700 hover:bg-stone-100 rounded-md absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer transition-colors"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5" role="group" aria-label="Filter status lowongan">
+                {(
+                  [
+                    { key: 'all', label: `Semua (${displayList.length})` },
+                    { key: 'active', label: `Aktif (${activeCount})` },
+                    { key: 'archived', label: `Arsip (${archivedCount})` },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setStatusFilter(opt.key)}
+                    className={`flex-1 px-2 py-1 rounded-lg text-[10px] font-bold border transition-all cursor-pointer whitespace-nowrap tabular-nums ${
+                      statusFilter === opt.key
+                        ? 'bg-brand-50 text-brand-700 border-brand-200'
+                        : 'bg-white text-stone-600 border-editorial-border hover:bg-stone-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            <div className="space-y-1.5">
-              {displayList.map((vac, idx) => {
-                const isArchived = isItemArchived(vac);
-                return (
+            <div className="p-4 pt-3 space-y-1.5 overflow-y-auto flex-1 min-h-0">
+              {filteredItems.length === 0 ? (
+                <div className="py-10 px-3 text-center space-y-2.5">
+                  <div className="mx-auto h-9 w-9 rounded-full bg-stone-100 text-stone-400 flex items-center justify-center">
+                    <Search className="h-4 w-4" />
+                  </div>
+                  <div className="space-y-1">
+                    <p className="text-xs font-bold text-stone-700">Lowongan tidak ditemukan</p>
+                    <p className="text-[11px] text-stone-500">
+                      {searchQuery.trim()
+                        ? `Tidak ada kecocokan untuk "${searchQuery.trim()}".`
+                        : 'Tidak ada lowongan pada filter status ini.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setStatusFilter('all');
+                    }}
+                    className="inline-flex items-center px-3 py-1.5 rounded-lg border border-editorial-border bg-white hover:bg-stone-100 text-[11px] font-bold text-brand-700 transition-colors cursor-pointer"
+                  >
+                    Reset pencarian
+                  </button>
+                </div>
+              ) : (
+                filteredItems.map(({ vac, idx, isArchived }) => (
                   <div
                     key={idx}
                     onClick={() => setActiveTab(idx)}
@@ -329,8 +433,8 @@ export const VacancyManager: React.FC<VacancyManagerProps> = ({
                       </button>
                     )}
                   </div>
-                );
-              })}
+                ))
+              )}
             </div>
           </div>
 
