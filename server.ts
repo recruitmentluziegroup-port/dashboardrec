@@ -328,6 +328,11 @@ app.use(express.json({ limit: '10mb' }));
   app.get('/api/admin/vacancies', authMiddleware, async (req, res) => {
     try {
       const sheets = await getSheets();
+      if ((req.query as any)?.store === 'karyawan') {
+        const noKtp = typeof (req.query as any)?.noKtp === 'string' ? (req.query as any).noKtp : '';
+        const email = typeof (req.query as any)?.email === 'string' ? (req.query as any).email : '';
+        return res.json(await sheets.getKaryawanMeta({ noKtp, email }));
+      }
       if ((req.query as any)?.store === 'budget') {
         const forceRefresh = (req.query as any)?.refresh === '1';
         return res.json(await sheets.getBudgets(forceRefresh));
@@ -360,6 +365,13 @@ app.use(express.json({ limit: '10mb' }));
   app.post('/api/admin/vacancies', authMiddleware, async (req, res) => {
     try {
       const sheets = await getSheets();
+      if ((req.query as any)?.store === 'karyawan') {
+        const result = await sheets.appendKaryawanRow(req.body);
+        if (result.ok === false) {
+          return res.status('status' in result ? result.status : 500).json(result);
+        }
+        return res.status(201).json(result);
+      }
       if ((req.query as any)?.store === 'budget') {
         const adminEmail = (req as any).admin?.email || 'recruitmentluziegroup@gmail.com';
         const item = await sheets.createBudget(req.body, adminEmail);

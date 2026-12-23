@@ -82,6 +82,13 @@ Vacancies Vercel functions (`api/admin/vacancies.ts`, `api/vacancies.ts`) are se
 - **Detail Kandidat (Kolom A–I)**: A: Tanggal, B: Nama Kandidat, C: Posisi Dilamar, D: Status Pengalaman, E: Alasan/Bukti, F: Email Pengirim, G: Lamaran Ulang, H: Rekomendasi Posisi, I: Link Email (`=HYPERLINK(...)`). Ekstraksi URL email menggunakan `valueRenderOption=FORMULA` dengan fallback otomatis untuk kompatibilitas data lama.
 - **Ringkasan Psikotes (Kolom A–P + Kolom R)**: Tab opsional (dibaca bila ada di spreadsheet) mencakup A: No, B: Tanggal & Jam Submit (WIB), C: Nama Lengkap, D: Email, E: No. HP/WA, F: Posisi Dilamar, G: Kelengkapan Jawaban, H–K: Skor D/I/S/C, L–M: Gaya Dominan & Pendukung (DISC), N–O: Aspek Tertinggi & Terendah (PAPI Kostick), P: Catatan, serta Kolom R (`KETERANGAN SINGKAT`) sebagai `psikotesPanduan`. Baris tanpa nama/email/tanggal (khusus baris keterangan) diabaikan dari daftar kandidat.
 
+## Bank Data Karyawan (Ekspor Lintas Drive)
+
+- **Spreadsheet ID & Tab**: Dibaca dari `KARYAWAN_SHEET_ID` (fallback `1AMncNDw-3Z-xmsbQnn51KyBfJFWa7JAgEBQ04jo_zSc`) dan `KARYAWAN_SHEET_TAB` (fallback `"BANK DATA KARYAWAN"`).
+- **Endpoint**: Multi-store `?store=karyawan` (`GET` metadata/saran dropdown/cek duplikat tunggal, `POST` tambah baris baru) pada `api/admin/vacancies.ts` dan `server.ts` tanpa menambah file fungsi serverless Vercel baru. Memerlukan autentikasi admin (`Bearer <token>`).
+- **Tanpa Mengubah Data Pelamar**: Data di tab utama pelamar (67 kolom) tidak disentuh; field yang tidak ada di aplikasi dilengkapi melalui modal resume sebelum ekspor (`KaryawanExportModal.tsx`).
+- **Keamanan & Preservasi Rumus**: Pengecekan duplikat (`NO KTP` / `EMAIL`) dilakukan di server tanpa mengekspos PII karyawan lain ke klien; sel rumus eksisting (mis. `K`, `M`, `R`) dan kolom `Y–AB` tidak ditimpa.
+
 ## Budget Iklan Lowongan Kerja
 
 - **Spreadsheet Tab**: Disimpan pada tab `"BudgetIklan"` di Google Spreadsheet utama (`GOOGLE_SHEET_ID`). Bila tab belum ada, sistem membuatnya otomatis (`ensureBudgetTab`). Dev lokal fallback membaca/menulis `src/data/budget.json`.

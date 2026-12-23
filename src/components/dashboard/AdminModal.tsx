@@ -9,6 +9,8 @@ interface AdminModalProps {
   children: React.ReactNode;
   /** Pinned action row rendered below the scrollable body — always visible even on short viewports */
   footer?: React.ReactNode;
+  /** Optional Tailwind max-width class (default: 'max-w-lg') */
+  maxWidthClass?: string;
 }
 
 const FOCUSABLE =
@@ -16,7 +18,15 @@ const FOCUSABLE =
 
 // Shared admin dialog shell — stripe + serif title, Esc/scrim close,
 // focus trap with return-focus, 180ms enter / 120ms exit (off under reduced-motion)
-export const AdminModal: React.FC<AdminModalProps> = ({ open, onClose, title, subtitle, children, footer }) => {
+export const AdminModal: React.FC<AdminModalProps> = ({
+  open,
+  onClose,
+  title,
+  subtitle,
+  children,
+  footer,
+  maxWidthClass = 'max-w-lg',
+}) => {
   const [render, setRender] = useState(open);
   const [leaving, setLeaving] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -98,7 +108,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({ open, onClose, title, su
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`berkas-stripe relative bg-white rounded-2xl border border-editorial-border shadow-xl w-full max-w-lg max-h-[90vh] flex flex-col outline-none ${
+        className={`berkas-stripe relative bg-white rounded-2xl border border-editorial-border shadow-xl w-full ${maxWidthClass} max-h-[90vh] flex flex-col outline-none ${
           leaving ? 'opacity-0 scale-[0.97] transition-all duration-120' : 'animate-scale-in'
         }`}
       >

@@ -333,3 +333,57 @@ export interface BudgetIklanResponse {
   items: BudgetIklan[];
   error?: string;
 }
+
+// ─── Ekspor Karyawan Lolos Seleksi → BANK DATA KARYAWAN ───────────────────
+
+export interface KaryawanExportPayload {
+  no?: number | '';
+  nama: string;
+  nik: string;
+  jk: 'L' | 'P' | '';
+  posisi: string;
+  divisi: string;
+  liniBisnis: string;
+  tanggalMasuk: string;
+  statusKaryawan: string;
+  tanggalHabisKontrak: string;
+  keaktifan: string;
+  pendidikan: string;
+  holding: string;
+  tempatLahir: string;
+  tanggalLahir: string;
+  umur: number | '';
+  alamatTinggal: string;
+  alamatKtp: string;
+  noKtp: string;
+  noTelp: string;
+  email: string;
+  emailLeader: string;
+  statusPernikahan: string;
+  referensi: string;
+  forceDuplicate?: boolean;
+}
+
+export interface KaryawanDropdownOptions {
+  posisi: string[];
+  divisi: string[];
+  liniBisnis: string[];
+  statusKaryawan: string[];
+  keaktifan: string[];
+  holding: string[];
+  statusPernikahan: string[];
+}
+
+export interface KaryawanMetaResponse {
+  connected: boolean;
+  sheetTab: string;
+  nextNo: number;
+  existingCount: number;
+  options: KaryawanDropdownOptions;
+  alreadyExists?: boolean;
+  existingNo?: string;
+  existingNama?: string;
+  matchedBy?: 'ktp' | 'email';
+  error?: string;
+}
+

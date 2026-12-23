@@ -1201,9 +1201,372 @@ async function archiveBudget(id: string): Promise<boolean> {
   return true;
 }
 
+// ─── Bank Data Karyawan (Cross-Drive Export) ─────────────────────────────────
+// Target spreadsheet: KARYAWAN_SHEET_ID (fallback below), tab: KARYAWAN_SHEET_TAB.
+// Served via ?store=karyawan (GET meta/check, POST append) without extra Vercel functions.
+
+const DEFAULT_KARYAWAN_SHEET_ID = '1AMncNDw-3Z-xmsbQnn51KyBfJFWa7JAgEBQ04jo_zSc';
+const DEFAULT_KARYAWAN_SHEET_TAB = 'BANK DATA KARYAWAN';
+const KARYAWAN_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function getKaryawanCfg() {
+  return {
+    spreadsheetId: (process.env.KARYAWAN_SHEET_ID || DEFAULT_KARYAWAN_SHEET_ID).trim(),
+    sheetTab: (process.env.KARYAWAN_SHEET_TAB || DEFAULT_KARYAWAN_SHEET_TAB).trim(),
+  };
+}
+
+function emptyKaryawanOpts() {
+  return {
+    posisi: ['STAFF', 'SUPERVISOR', 'MANAGER', 'LEADER'],
+    divisi: [] as string[],
+    liniBisnis: [] as string[],
+    statusKaryawan: ['PKWT', 'PKWTT', 'Probation', 'Magang'],
+    keaktifan: ['Aktif', 'Nonaktif'],
+    holding: [] as string[],
+    statusPernikahan: ['Single', 'Tunangan', 'Menikah', 'Bercerai'],
+  };
+}
+
+function sanitizeKaryawanVal(val: unknown, maxLen = 200): string {
+  const s = String(val ?? '').trim().slice(0, maxLen);
+  if (!s) return '';
+  if (s === '-') return '-';
+  if (/^[=+@]/.test(s) || /^-[^\s]/.test(s)) return `'${s}`;
+  return s;
+}
+
+function normDigitsOnly(val: unknown): string {
+  return String(val ?? '').replace(/\D/g, '');
+}
+
+function collectKaryawanUnique(rows: any[][], startIdx: number, colIdx: number, defaults: string[] = []): string[] {
+  const seen = new Map<string, string>();
+  for (const d of defaults) {
+    const clean = d.trim();
+    if (clean) seen.set(clean.toLowerCase(), clean);
+  }
+  for (let i = startIdx; i < rows.length; i++) {
+    const raw = String(rows[i]?.[colIdx] ?? '').trim();
+    if (!raw || raw === '-') continue;
+    const key = raw.toLowerCase();
+    if (!seen.has(key)) seen.set(key, raw);
+    if (seen.size >= 40) break;
+  }
+  return Array.from(seen.values());
+}
+
+function analyzeKaryawanSheet(rows: any[][], checkKtp?: string, checkEmail?: string) {
+  let headerRowIdx = -1;
+  for (let i = 0; i < Math.min(rows.length, 10); i++) {
+    if (String(rows[i]?.[1] ?? '').trim().toUpperCase() === 'NAMA') {
+      headerRowIdx = i;
+      break;
+    }
+  }
+  const dataStartIdx = headerRowIdx >= 0 ? headerRowIdx + 1 : 3;
+  let lastDataRowIdx = dataStartIdx - 1;
+  let maxNo = 0;
+  let existingCount = 0;
+
+  const normKtp = normDigitsOnly(checkKtp);
+  const normEmail = String(checkEmail ?? '').trim().toLowerCase();
+  let alreadyExists = false;
+  let existingNo: string | undefined;
+  let existingNama: string | undefined;
+  let matchedBy: 'ktp' | 'email' | undefined;
+
+  for (let i = dataStartIdx; i < rows.length; i++) {
+    const r = rows[i] || [];
+    const noRaw = String(r[0] ?? '').trim();
+    const namaRaw = String(r[1] ?? '').trim();
+    if (noRaw || namaRaw) {
+      lastDataRowIdx = i;
+      if (namaRaw) existingCount++;
+      const parsedNo = parseInt(noRaw.replace(/[^\d]/g, ''), 10);
+      if (!Number.isNaN(parsedNo) && parsedNo > maxNo) maxNo = parsedNo;
+    }
+    if (!alreadyExists && namaRaw) {
+      if (normKtp.length >= 8 && normDigitsOnly(r[20]) === normKtp) {
+        alreadyExists = true;
+        existingNo = noRaw || undefined;
+        existingNama = namaRaw;
+        matchedBy = 'ktp';
+      } else if (normEmail && String(r[22] ?? '').trim().toLowerCase() === normEmail) {
+        alreadyExists = true;
+        existingNo = noRaw || undefined;
+        existingNama = namaRaw;
+        matchedBy = 'email';
+      }
+    }
+  }
+
+  return {
+    targetRowNumber: lastDataRowIdx + 2,
+    nextNo: maxNo + 1,
+    existingCount,
+    options: {
+      posisi: collectKaryawanUnique(rows, dataStartIdx, 4, ['STAFF', 'SUPERVISOR', 'MANAGER', 'LEADER']),
+      divisi: collectKaryawanUnique(rows, dataStartIdx, 5),
+      liniBisnis: collectKaryawanUnique(rows, dataStartIdx, 6),
+      statusKaryawan: collectKaryawanUnique(rows, dataStartIdx, 8, ['PKWT', 'PKWTT', 'Probation', 'Magang']),
+      keaktifan: collectKaryawanUnique(rows, dataStartIdx, 11, ['Aktif', 'Nonaktif']),
+      holding: collectKaryawanUnique(rows, dataStartIdx, 14),
+      statusPernikahan: collectKaryawanUnique(rows, dataStartIdx, 28, ['Single', 'Tunangan', 'Menikah', 'Bercerai']),
+    },
+    alreadyExists,
+    existingNo,
+    existingNama,
+    matchedBy,
+  };
+}
+
+async function karyawanSheetsFetch<T = any>(pathAndQuery: string, init: RequestInit = {}): Promise<{ ok: boolean; status: number; data?: T; error?: string }> {
+  const { spreadsheetId } = getKaryawanCfg();
+  const token = await getAccessToken();
+  if (!token || !spreadsheetId) {
+    return { ok: false, status: 503, error: 'Koneksi Google Sheets belum dikonfigurasi di server.' };
+  }
+  const res = await fetch(`${SHEETS_API}/${spreadsheetId}${pathAndQuery}`, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      ...(init.headers as Record<string, string> | undefined),
+    },
+  });
+  if (res.status === 204) return { ok: true, status: 204 };
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return { ok: false, status: res.status, error: body?.error?.message || `Sheets API ${res.status}` };
+  }
+  return { ok: true, status: res.status, data: body as T };
+}
+
+async function readKaryawanMeta(noKtp?: string, email?: string) {
+  const { sheetTab } = getKaryawanCfg();
+  if (!process.env.GOOGLE_SERVICE_ACCOUNT_KEY) {
+    return {
+      connected: false,
+      sheetTab,
+      nextNo: 1,
+      existingCount: 0,
+      options: emptyKaryawanOpts(),
+      error: 'Koneksi Google Sheets belum dikonfigurasi di server (GOOGLE_SERVICE_ACCOUNT_KEY belum terpasang). Anda masih dapat menyalin baris tabulasi dari form ini.',
+    };
+  }
+  const escapedTab = `'${sheetTab.replace(/'/g, "''")}'`;
+  const res = await karyawanSheetsFetch<{ values?: any[][] }>(
+    `/values/${encodeURIComponent(`${escapedTab}!A1:AD2000`)}?valueRenderOption=FORMATTED_VALUE`,
+  );
+  if (!res.ok) {
+    let msg = 'Gagal terhubung ke spreadsheet BANK DATA KARYAWAN.';
+    if (res.status === 403 || res.status === 404) {
+      msg = `Akses ditolak ke tab "${sheetTab}". Pastikan spreadsheet sudah dibagikan (Share) sebagai Editor ke email service account aplikasi.`;
+    } else if (String(res.error || '').toLowerCase().includes('unable to parse range')) {
+      msg = `Tab "${sheetTab}" tidak ditemukan di spreadsheet tujuan. Periksa nama tab pada KARYAWAN_SHEET_TAB.`;
+    }
+    return {
+      connected: false,
+      sheetTab,
+      nextNo: 1,
+      existingCount: 0,
+      options: emptyKaryawanOpts(),
+      error: msg,
+    };
+  }
+  const info = analyzeKaryawanSheet(res.data?.values || [], noKtp, email);
+  return {
+    connected: true,
+    sheetTab,
+    nextNo: info.nextNo,
+    existingCount: info.existingCount,
+    options: info.options,
+    alreadyExists: info.alreadyExists,
+    existingNo: info.existingNo,
+    existingNama: info.existingNama,
+    matchedBy: info.matchedBy,
+  };
+}
+
+async function writeKaryawanRow(raw: any) {
+  const nama = sanitizeKaryawanVal(raw?.nama, 150);
+  if (!nama) return { ok: false, status: 400, error: 'Nama lengkap wajib diisi.' };
+
+  const jkRaw = String(raw?.jk ?? '').trim().toUpperCase();
+  if (jkRaw !== '' && jkRaw !== 'L' && jkRaw !== 'P') {
+    return { ok: false, status: 400, error: 'Jenis kelamin harus L, P, atau kosong.' };
+  }
+
+  const email = String(raw?.email ?? '').trim().slice(0, 150);
+  if (email && !KARYAWAN_EMAIL_RE.test(email)) {
+    return { ok: false, status: 400, error: 'Format email pribadi tidak valid.' };
+  }
+
+  const emailLeader = String(raw?.emailLeader ?? '').trim().slice(0, 150);
+  if (emailLeader && !KARYAWAN_EMAIL_RE.test(emailLeader)) {
+    return { ok: false, status: 400, error: 'Format email leader tidak valid.' };
+  }
+
+  let no: number | '' = '';
+  if (raw?.no !== '' && raw?.no !== undefined && raw?.no !== null) {
+    const parsedNo = Number(raw.no);
+    if (!Number.isInteger(parsedNo) || parsedNo < 1 || parsedNo > 100000) {
+      return { ok: false, status: 400, error: 'No. urut harus berupa bilangan bulat positif.' };
+    }
+    no = parsedNo;
+  }
+
+  let umur: number | '' = '';
+  if (raw?.umur !== '' && raw?.umur !== undefined && raw?.umur !== null) {
+    const parsedUmur = Number(raw.umur);
+    if (!Number.isInteger(parsedUmur) || parsedUmur < 0 || parsedUmur > 120) {
+      return { ok: false, status: 400, error: 'Umur harus berupa angka 0–120.' };
+    }
+    umur = parsedUmur;
+  }
+
+  const { sheetTab } = getKaryawanCfg();
+  if (!process.env.GOOGLE_SERVICE_ACCOUNT_KEY) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'Koneksi Google Sheets belum dikonfigurasi di server. Gunakan tombol "Salin Baris (Tab)" atau pasang GOOGLE_SERVICE_ACCOUNT_KEY.',
+    };
+  }
+
+  const escapedTab = `'${sheetTab.replace(/'/g, "''")}'`;
+  const readRes = await karyawanSheetsFetch<{ values?: any[][] }>(
+    `/values/${encodeURIComponent(`${escapedTab}!A1:AD2000`)}?valueRenderOption=FORMATTED_VALUE`,
+  );
+  if (!readRes.ok) {
+    return {
+      ok: false,
+      status: readRes.status === 403 || readRes.status === 404 ? 403 : 500,
+      error: readRes.status === 403 || readRes.status === 404
+        ? `Tidak punya izin mengakses "${sheetTab}". Pastikan file sudah dibagikan (Share) sebagai Editor ke email service account aplikasi.`
+        : 'Gagal membaca spreadsheet BANK DATA KARYAWAN.',
+    };
+  }
+
+  const noKtp = sanitizeKaryawanVal(raw?.noKtp, 40);
+  const info = analyzeKaryawanSheet(readRes.data?.values || [], noKtp, email);
+  if (info.alreadyExists && !raw?.forceDuplicate) {
+    return {
+      ok: false,
+      status: 409,
+      duplicate: true,
+      existingNo: info.existingNo,
+      existingNama: info.existingNama,
+      matchedBy: info.matchedBy,
+      error: `Kandidat sudah tercatat di ${sheetTab}${info.existingNo ? ` (No. ${info.existingNo})` : ''} atas nama "${info.existingNama || nama}".`,
+    };
+  }
+
+  const r = info.targetRowNumber;
+  const rowNo = no === '' ? info.nextNo : no;
+  const statusKaryawan = sanitizeKaryawanVal(raw?.statusKaryawan, 60);
+  let tanggalHabisKontrak = sanitizeKaryawanVal(raw?.tanggalHabisKontrak, 60);
+  if (!tanggalHabisKontrak && statusKaryawan.toUpperCase() === 'PKWTT') tanggalHabisKontrak = '-';
+
+  // Preserve any pre-filled formula cells (e.g. K, M, R)
+  const formulaRes = await karyawanSheetsFetch<{ values?: any[][] }>(
+    `/values/${encodeURIComponent(`${escapedTab}!A${r}:AD${r}`)}?valueRenderOption=FORMULA`,
+  );
+  const existingRow: any[] = formulaRes.data?.values?.[0] || [];
+  const hasFormula = (idx: number) => String(existingRow[idx] ?? '').startsWith('=');
+
+  const data: Array<{ range: string; values: any[][] }> = [
+    {
+      range: `${escapedTab}!A${r}:J${r}`,
+      values: [[
+        rowNo,
+        nama,
+        sanitizeKaryawanVal(raw?.nik, 50),
+        jkRaw,
+        sanitizeKaryawanVal(raw?.posisi, 100),
+        sanitizeKaryawanVal(raw?.divisi, 120),
+        sanitizeKaryawanVal(raw?.liniBisnis, 80),
+        sanitizeKaryawanVal(raw?.tanggalMasuk, 60),
+        statusKaryawan,
+        tanggalHabisKontrak,
+      ]],
+    },
+  ];
+  if (!hasFormula(11)) {
+    data.push({ range: `${escapedTab}!L${r}`, values: [[sanitizeKaryawanVal(raw?.keaktifan || 'Aktif', 40)]] });
+  }
+  data.push({
+    range: `${escapedTab}!N${r}:Q${r}`,
+    values: [[
+      sanitizeKaryawanVal(raw?.pendidikan, 150),
+      sanitizeKaryawanVal(raw?.holding, 80),
+      sanitizeKaryawanVal(raw?.tempatLahir, 100),
+      sanitizeKaryawanVal(raw?.tanggalLahir, 60),
+    ]],
+  });
+  if (!hasFormula(17) && umur !== '') {
+    data.push({ range: `${escapedTab}!R${r}`, values: [[umur]] });
+  }
+  data.push({
+    range: `${escapedTab}!S${r}:X${r}`,
+    values: [[
+      sanitizeKaryawanVal(raw?.alamatTinggal, 300),
+      sanitizeKaryawanVal(raw?.alamatKtp, 300),
+      noKtp,
+      sanitizeKaryawanVal(raw?.noTelp, 40),
+      sanitizeKaryawanVal(email, 150),
+      sanitizeKaryawanVal(emailLeader, 150),
+    ]],
+  });
+  data.push({
+    range: `${escapedTab}!AC${r}:AD${r}`,
+    values: [[sanitizeKaryawanVal(raw?.statusPernikahan, 40), sanitizeKaryawanVal(raw?.referensi, 200)]],
+  });
+
+  const batchRes = await karyawanSheetsFetch('/values:batchUpdate', {
+    method: 'POST',
+    body: JSON.stringify({ valueInputOption: 'RAW', data }),
+  });
+  if (!batchRes.ok) {
+    return {
+      ok: false,
+      status: batchRes.status === 403 || batchRes.status === 404 ? 403 : 500,
+      error: batchRes.status === 403 || batchRes.status === 404
+        ? `Tidak punya izin menulis ke "${sheetTab}". Pastikan file sudah dibagikan (Share) sebagai Editor ke email service account aplikasi.`
+        : 'Gagal menulis data ke spreadsheet BANK DATA KARYAWAN.',
+    };
+  }
+  return { ok: true, rowNumber: r, no: rowNo, sheetTab };
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   const email = requireAuth(req, res);
   if (!email) return;
+
+  // Bank Data Karyawan cross-drive export store — same function, no extra Vercel function.
+  const isKaryawan = (req.query as any)?.store === 'karyawan';
+  if (isKaryawan) {
+    if (req.method === 'GET') {
+      try {
+        const noKtp = typeof (req.query as any)?.noKtp === 'string' ? (req.query as any).noKtp : '';
+        const qEmail = typeof (req.query as any)?.email === 'string' ? (req.query as any).email : '';
+        return res.json(await readKaryawanMeta(noKtp, qEmail));
+      } catch (e: any) {
+        return res.status(500).json({ error: e?.message || 'Gagal membaca data Bank Data Karyawan.' });
+      }
+    }
+    if (req.method === 'POST') {
+      try {
+        const result = await writeKaryawanRow(req.body);
+        if (!result.ok) return res.status(result.status).json(result);
+        return res.status(201).json(result);
+      } catch (e: any) {
+        return res.status(500).json({ error: e?.message || 'Gagal mengirim data ke Bank Data Karyawan.' });
+      }
+    }
+    return res.status(405).end();
+  }
 
   // Budget Iklan Lowongan Kerja store — same function, no extra Vercel function.
   const isBudget = (req.query as any)?.store === 'budget';

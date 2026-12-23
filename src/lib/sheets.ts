@@ -2,7 +2,7 @@ import { google } from 'googleapis';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { Applicant, ApplicationStatus, Interview, VacancyPriority, VacancyStatus, LaporanHarianResponse, LaporanRekapItem, LaporanLegendaItem, LaporanKandidatItem, BudgetIklan, BudgetIklanResponse, SUMBER_OPTIONS } from '../types';
+import { Applicant, ApplicationStatus, Interview, VacancyPriority, VacancyStatus, LaporanHarianResponse, LaporanRekapItem, LaporanLegendaItem, LaporanKandidatItem, BudgetIklan, BudgetIklanResponse, SUMBER_OPTIONS, KaryawanExportPayload, KaryawanMetaResponse, KaryawanDropdownOptions } from '../types';
 
 // Columns mapping mapping to Google Sheets. Total 66 columns (BK/BL appended 2026-09;
 // BM/BN appended 2026-10 for the birth-order pair).
@@ -2203,4 +2203,374 @@ export async function archiveBudget(id: string): Promise<boolean> {
 
   cachedBudget = null;
   return true;
+}
+
+// ─── Bank Data Karyawan (Cross-Drive Export) ─────────────────────────────────
+// Target spreadsheet in another Drive: KARYAWAN_SHEET_ID (fallback below).
+// Existing recruitment Applicants tab (67 cols) is NOT modified.
+
+const DEFAULT_KARYAWAN_SHEET_ID = '1AMncNDw-3Z-xmsbQnn51KyBfJFWa7JAgEBQ04jo_zSc';
+const DEFAULT_KARYAWAN_SHEET_TAB = 'BANK DATA KARYAWAN';
+const EMAIL_SIMPLE_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function getKaryawanConfig() {
+  return {
+    spreadsheetId: (process.env.KARYAWAN_SHEET_ID || DEFAULT_KARYAWAN_SHEET_ID).trim(),
+    sheetTab: (process.env.KARYAWAN_SHEET_TAB || DEFAULT_KARYAWAN_SHEET_TAB).trim(),
+  };
+}
+
+function emptyKaryawanOptions(): KaryawanDropdownOptions {
+  return {
+    posisi: ['STAFF', 'SUPERVISOR', 'MANAGER', 'LEADER'],
+    divisi: [],
+    liniBisnis: [],
+    statusKaryawan: ['PKWT', 'PKWTT', 'Probation', 'Magang'],
+    keaktifan: ['Aktif', 'Nonaktif'],
+    holding: [],
+    statusPernikahan: ['Single', 'Tunangan', 'Menikah', 'Bercerai'],
+  };
+}
+
+function sanitizeKaryawanText(val: unknown, maxLen = 200): string {
+  const s = String(val ?? '').trim().slice(0, maxLen);
+  if (!s) return '';
+  if (s === '-') return '-';
+  if (/^[=+@]/.test(s) || /^-[^\s]/.test(s)) return `'${s}`;
+  return s;
+}
+
+function normalizeDigits(val: unknown): string {
+  return String(val ?? '').replace(/\D/g, '');
+}
+
+function collectUnique(rows: any[][], startIdx: number, colIdx: number, defaults: string[] = []): string[] {
+  const seen = new Map<string, string>();
+  for (const d of defaults) {
+    const clean = d.trim();
+    if (clean) seen.set(clean.toLowerCase(), clean);
+  }
+  for (let i = startIdx; i < rows.length; i++) {
+    const raw = String(rows[i]?.[colIdx] ?? '').trim();
+    if (!raw || raw === '-') continue;
+    const key = raw.toLowerCase();
+    if (!seen.has(key)) seen.set(key, raw);
+    if (seen.size >= 40) break;
+  }
+  return Array.from(seen.values());
+}
+
+function analyzeKaryawanRows(rows: any[][], checkKtp?: string, checkEmail?: string) {
+  let headerRowIdx = -1; // 0-based
+  for (let i = 0; i < Math.min(rows.length, 10); i++) {
+    const colB = String(rows[i]?.[1] ?? '').trim().toUpperCase();
+    if (colB === 'NAMA') {
+      headerRowIdx = i;
+      break;
+    }
+  }
+  const dataStartIdx = headerRowIdx >= 0 ? headerRowIdx + 1 : 3;
+
+  let lastDataRowIdx = dataStartIdx - 1;
+  let maxNo = 0;
+  let existingCount = 0;
+
+  const normKtp = normalizeDigits(checkKtp);
+  const normEmail = String(checkEmail ?? '').trim().toLowerCase();
+
+  let alreadyExists = false;
+  let existingNo: string | undefined;
+  let existingNama: string | undefined;
+  let matchedBy: 'ktp' | 'email' | undefined;
+
+  for (let i = dataStartIdx; i < rows.length; i++) {
+    const r = rows[i] || [];
+    const noRaw = String(r[0] ?? '').trim();
+    const namaRaw = String(r[1] ?? '').trim();
+    if (noRaw || namaRaw) {
+      lastDataRowIdx = i;
+      if (namaRaw) existingCount++;
+      const parsedNo = parseInt(noRaw.replace(/[^\d]/g, ''), 10);
+      if (!Number.isNaN(parsedNo) && parsedNo > maxNo) maxNo = parsedNo;
+    }
+
+    if (!alreadyExists && namaRaw) {
+      if (normKtp.length >= 8) {
+        const rowKtp = normalizeDigits(r[20]); // col U
+        if (rowKtp && rowKtp === normKtp) {
+          alreadyExists = true;
+          existingNo = noRaw || undefined;
+          existingNama = namaRaw;
+          matchedBy = 'ktp';
+        }
+      }
+      if (!alreadyExists && normEmail) {
+        const rowEmail = String(r[22] ?? '').trim().toLowerCase(); // col W
+        if (rowEmail && rowEmail === normEmail) {
+          alreadyExists = true;
+          existingNo = noRaw || undefined;
+          existingNama = namaRaw;
+          matchedBy = 'email';
+        }
+      }
+    }
+  }
+
+  return {
+    dataStartIdx,
+    targetRowNumber: lastDataRowIdx + 2, // 1-based next empty row
+    nextNo: maxNo + 1,
+    existingCount,
+    options: {
+      posisi: collectUnique(rows, dataStartIdx, 4, ['STAFF', 'SUPERVISOR', 'MANAGER', 'LEADER']),
+      divisi: collectUnique(rows, dataStartIdx, 5),
+      liniBisnis: collectUnique(rows, dataStartIdx, 6),
+      statusKaryawan: collectUnique(rows, dataStartIdx, 8, ['PKWT', 'PKWTT', 'Probation', 'Magang']),
+      keaktifan: collectUnique(rows, dataStartIdx, 11, ['Aktif', 'Nonaktif']),
+      holding: collectUnique(rows, dataStartIdx, 14),
+      statusPernikahan: collectUnique(rows, dataStartIdx, 28, ['Single', 'Tunangan', 'Menikah', 'Bercerai']),
+    } satisfies KaryawanDropdownOptions,
+    alreadyExists,
+    existingNo,
+    existingNama,
+    matchedBy,
+  };
+}
+
+function validateKaryawanPayload(raw: any): KaryawanExportPayload {
+  const nama = sanitizeKaryawanText(raw?.nama, 150);
+  if (!nama) throw new Error('Nama lengkap wajib diisi.');
+
+  const jkRaw = String(raw?.jk ?? '').trim().toUpperCase();
+  if (jkRaw !== '' && jkRaw !== 'L' && jkRaw !== 'P') {
+    throw new Error('Jenis kelamin harus L, P, atau kosong.');
+  }
+
+  const email = String(raw?.email ?? '').trim().slice(0, 150);
+  if (email && !EMAIL_SIMPLE_RE.test(email)) {
+    throw new Error('Format email pribadi tidak valid.');
+  }
+
+  const emailLeader = String(raw?.emailLeader ?? '').trim().slice(0, 150);
+  if (emailLeader && !EMAIL_SIMPLE_RE.test(emailLeader)) {
+    throw new Error('Format email leader tidak valid.');
+  }
+
+  let no: number | '' = '';
+  if (raw?.no !== '' && raw?.no !== undefined && raw?.no !== null) {
+    const parsedNo = Number(raw.no);
+    if (!Number.isInteger(parsedNo) || parsedNo < 1 || parsedNo > 100000) {
+      throw new Error('No. urut harus berupa bilangan bulat positif.');
+    }
+    no = parsedNo;
+  }
+
+  let umur: number | '' = '';
+  if (raw?.umur !== '' && raw?.umur !== undefined && raw?.umur !== null) {
+    const parsedUmur = Number(raw.umur);
+    if (!Number.isInteger(parsedUmur) || parsedUmur < 0 || parsedUmur > 120) {
+      throw new Error('Umur harus berupa angka 0–120.');
+    }
+    umur = parsedUmur;
+  }
+
+  const statusKaryawan = sanitizeKaryawanText(raw?.statusKaryawan, 60);
+  let tanggalHabisKontrak = sanitizeKaryawanText(raw?.tanggalHabisKontrak, 60);
+  if (!tanggalHabisKontrak && statusKaryawan.toUpperCase() === 'PKWTT') {
+    tanggalHabisKontrak = '-';
+  }
+
+  return {
+    no,
+    nama,
+    nik: sanitizeKaryawanText(raw?.nik, 50),
+    jk: jkRaw as 'L' | 'P' | '',
+    posisi: sanitizeKaryawanText(raw?.posisi, 100),
+    divisi: sanitizeKaryawanText(raw?.divisi, 120),
+    liniBisnis: sanitizeKaryawanText(raw?.liniBisnis, 80),
+    tanggalMasuk: sanitizeKaryawanText(raw?.tanggalMasuk, 60),
+    statusKaryawan,
+    tanggalHabisKontrak,
+    keaktifan: sanitizeKaryawanText(raw?.keaktifan || 'Aktif', 40),
+    pendidikan: sanitizeKaryawanText(raw?.pendidikan, 150),
+    holding: sanitizeKaryawanText(raw?.holding, 80),
+    tempatLahir: sanitizeKaryawanText(raw?.tempatLahir, 100),
+    tanggalLahir: sanitizeKaryawanText(raw?.tanggalLahir, 60),
+    umur,
+    alamatTinggal: sanitizeKaryawanText(raw?.alamatTinggal, 300),
+    alamatKtp: sanitizeKaryawanText(raw?.alamatKtp, 300),
+    noKtp: sanitizeKaryawanText(raw?.noKtp, 40),
+    noTelp: sanitizeKaryawanText(raw?.noTelp, 40),
+    email: sanitizeKaryawanText(email, 150),
+    emailLeader: sanitizeKaryawanText(emailLeader, 150),
+    statusPernikahan: sanitizeKaryawanText(raw?.statusPernikahan, 40),
+    referensi: sanitizeKaryawanText(raw?.referensi, 200),
+    forceDuplicate: Boolean(raw?.forceDuplicate),
+  };
+}
+
+export async function getKaryawanMeta(params?: { noKtp?: string; email?: string }): Promise<KaryawanMetaResponse> {
+  const { spreadsheetId, sheetTab } = getKaryawanConfig();
+  const sheets = getSheetsClient();
+  if (!sheets || !spreadsheetId) {
+    return {
+      connected: false,
+      sheetTab,
+      nextNo: 1,
+      existingCount: 0,
+      options: emptyKaryawanOptions(),
+      error: 'Koneksi Google Sheets belum dikonfigurasi di server (GOOGLE_SERVICE_ACCOUNT_KEY belum terpasang). Anda masih dapat menyalin baris tabulasi dari form ini.',
+    };
+  }
+
+  try {
+    const range = `'${sheetTab.replace(/'/g, "''")}'!A1:AD2000`;
+    const res = await sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range,
+      valueRenderOption: 'FORMATTED_VALUE',
+    });
+    const rows: any[][] = res.data.values || [];
+    const info = analyzeKaryawanRows(rows, params?.noKtp, params?.email);
+    return {
+      connected: true,
+      sheetTab,
+      nextNo: info.nextNo,
+      existingCount: info.existingCount,
+      options: info.options,
+      alreadyExists: info.alreadyExists,
+      existingNo: info.existingNo,
+      existingNama: info.existingNama,
+      matchedBy: info.matchedBy,
+    };
+  } catch (err: any) {
+    const code = err?.code || err?.response?.status;
+    let msg = 'Gagal terhubung ke spreadsheet BANK DATA KARYAWAN.';
+    if (code === 403 || code === 404) {
+      msg = `Akses ditolak ke tab "${sheetTab}". Pastikan spreadsheet sudah dibagikan (Share) sebagai Editor ke email service account aplikasi.`;
+    } else if (String(err?.message || '').toLowerCase().includes('unable to parse range')) {
+      msg = `Tab "${sheetTab}" tidak ditemukan di spreadsheet tujuan. Periksa nama tab pada KARYAWAN_SHEET_TAB.`;
+    }
+    return {
+      connected: false,
+      sheetTab,
+      nextNo: 1,
+      existingCount: 0,
+      options: emptyKaryawanOptions(),
+      error: msg,
+    };
+  }
+}
+
+export async function appendKaryawanRow(rawPayload: any): Promise<
+  | { ok: true; rowNumber: number; no: number; sheetTab: string }
+  | { ok: false; status: number; error: string; duplicate?: boolean; existingNo?: string; existingNama?: string; matchedBy?: 'ktp' | 'email' }
+> {
+  const payload = validateKaryawanPayload(rawPayload);
+  const { spreadsheetId, sheetTab } = getKaryawanConfig();
+  const sheets = getSheetsClient();
+  if (!sheets || !spreadsheetId) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'Koneksi Google Sheets belum dikonfigurasi di server. Gunakan tombol "Salin Baris (Tab)" atau pasang GOOGLE_SERVICE_ACCOUNT_KEY.',
+    };
+  }
+
+  try {
+    const escapedTab = `'${sheetTab.replace(/'/g, "''")}'`;
+    const readRes = await sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: `${escapedTab}!A1:AD2000`,
+      valueRenderOption: 'FORMATTED_VALUE',
+    });
+    const rows: any[][] = readRes.data.values || [];
+    const info = analyzeKaryawanRows(rows, payload.noKtp, payload.email);
+
+    if (info.alreadyExists && !payload.forceDuplicate) {
+      return {
+        ok: false,
+        status: 409,
+        duplicate: true,
+        existingNo: info.existingNo,
+        existingNama: info.existingNama,
+        matchedBy: info.matchedBy,
+        error: `Kandidat sudah tercatat di ${sheetTab}${info.existingNo ? ` (No. ${info.existingNo})` : ''} atas nama "${info.existingNama || payload.nama}".`,
+      };
+    }
+
+    const r = info.targetRowNumber;
+    const rowNo = payload.no === '' || payload.no === undefined ? info.nextNo : payload.no;
+
+    // Inspect target row formulas so pre-filled formula cells (e.g. K, M, R) are never overwritten
+    const formulaRes = await sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: `${escapedTab}!A${r}:AD${r}`,
+      valueRenderOption: 'FORMULA',
+    });
+    const existingRow: any[] = formulaRes.data.values?.[0] || [];
+    const hasFormula = (idx: number) => String(existingRow[idx] ?? '').startsWith('=');
+
+    const data: Array<{ range: string; values: any[][] }> = [];
+    const aToJ: Array<string | number> = [
+      rowNo,
+      payload.nama,
+      payload.nik,
+      payload.jk,
+      payload.posisi,
+      payload.divisi,
+      payload.liniBisnis,
+      payload.tanggalMasuk,
+      payload.statusKaryawan,
+      payload.tanggalHabisKontrak,
+    ];
+    data.push({ range: `${escapedTab}!A${r}:J${r}`, values: [aToJ] });
+
+    if (!hasFormula(11)) {
+      data.push({ range: `${escapedTab}!L${r}`, values: [[payload.keaktifan]] });
+    }
+
+    data.push({
+      range: `${escapedTab}!N${r}:Q${r}`,
+      values: [[payload.pendidikan, payload.holding, payload.tempatLahir, payload.tanggalLahir]],
+    });
+
+    if (!hasFormula(17) && payload.umur !== '') {
+      data.push({ range: `${escapedTab}!R${r}`, values: [[payload.umur]] });
+    }
+
+    data.push({
+      range: `${escapedTab}!S${r}:X${r}`,
+      values: [[payload.alamatTinggal, payload.alamatKtp, payload.noKtp, payload.noTelp, payload.email, payload.emailLeader]],
+    });
+
+    data.push({
+      range: `${escapedTab}!AC${r}:AD${r}`,
+      values: [[payload.statusPernikahan, payload.referensi]],
+    });
+
+    await sheets.spreadsheets.values.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        valueInputOption: 'RAW',
+        data,
+      },
+    });
+
+    return { ok: true, rowNumber: r, no: rowNo, sheetTab };
+  } catch (err: any) {
+    const code = err?.code || err?.response?.status;
+    if (code === 403 || code === 404) {
+      return {
+        ok: false,
+        status: 403,
+        error: `Tidak punya izin menulis ke "${sheetTab}". Pastikan file sudah dibagikan (Share) sebagai Editor ke email service account aplikasi.`,
+      };
+    }
+    return {
+      ok: false,
+      status: 500,
+      error: 'Gagal menulis data ke spreadsheet BANK DATA KARYAWAN.',
+    };
+  }
 }

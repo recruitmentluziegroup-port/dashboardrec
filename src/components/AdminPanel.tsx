@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Search, ChevronDown, Download, Check, X, Edit2, LogOut, LayoutDashboard, ListFilter, User, FileText, ArrowLeft, RefreshCw, Calendar, Eye, Briefcase, Plus, Trash2, Save, Printer, TableProperties, CalendarDays, Inbox, CloudOff, MoreHorizontal, Clock, FileBarChart, Megaphone } from 'lucide-react';
+import { Search, ChevronDown, Download, Check, X, Edit2, LogOut, LayoutDashboard, ListFilter, User, FileText, ArrowLeft, RefreshCw, Calendar, Eye, Briefcase, Plus, Trash2, Save, Printer, TableProperties, CalendarDays, Inbox, CloudOff, MoreHorizontal, Clock, FileBarChart, Megaphone, Send } from 'lucide-react';
 import { Applicant, ApplicationStatus, Anak, PendidikanFormal, Kursus, PengalamanKerja, ReferensiPerusahaan, Organisasi, ReferensiKontak } from '../types';
 import { AdminDashboard } from './AdminDashboard';
 import { VacancyManager } from './VacancyManager';
@@ -10,6 +10,7 @@ import { CalendarAgenda } from './CalendarAgenda';
 import { InterviewModal } from './InterviewModal';
 import { LaporanHarian } from './LaporanHarian';
 import { BudgetIklan } from './BudgetIklan';
+import { KaryawanExportModal } from './KaryawanExportModal';
 import { AdminEmptyState } from './dashboard/AdminEmptyState';
 import { AdminModal } from './dashboard/AdminModal';
 import { AdminSkeleton } from './dashboard/AdminSkeleton';
@@ -271,6 +272,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onLogout, adminEmail }) 
     note: string;
   } | null>(null);
   const [rejectSubmitting, setRejectSubmitting] = useState(false);
+  // Resume & export modal for accepted candidates → BANK DATA KARYAWAN
+  const [exportKaryawanTarget, setExportKaryawanTarget] = useState<Applicant | null>(null);
+  const [exportedKaryawanMap, setExportedKaryawanMap] = useState<
+    Record<string, { rowNumber: number; no: number; sheetTab: string }>
+  >({});
 
   const authHeaders = () => {
     const token = localStorage.getItem('luzie_admin_token');
@@ -817,7 +823,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onLogout, adminEmail }) 
       });
       return;
     }
-    await executeStatusChange(targetId, newStatus);
+    const ok = await executeStatusChange(targetId, newStatus);
+    if (ok && newStatus === 'Accepted') {
+      const cand = candidates.find(c => c.id === targetId);
+      if (cand) {
+        setExportKaryawanTarget({ ...cand, status: 'Accepted' });
+      }
+    }
   };
 
   const openEditRejectNoteModal = (cand: Applicant) => {
@@ -2665,6 +2677,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onLogout, adminEmail }) 
                         </span>
                       </div>
 
+                      {/* Ekspor ke BANK DATA KARYAWAN block (visible when status is Accepted) */}
+                      {selectedCandidate.status === 'Accepted' && (() => {
+                        const exportedInfo = exportedKaryawanMap[selectedCandidate.id];
+                        return (
+                          <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-editorial-green">
+                                Bank Data Karyawan
+                              </span>
+                              {exportedInfo && (
+                                <span className="text-[10px] font-bold text-editorial-green">
+                                  No. {exportedInfo.no} · Baris {exportedInfo.rowNumber}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-stone-600 leading-relaxed">
+                              {exportedInfo
+                                ? `Sudah terkirim ke ${exportedInfo.sheetTab}. Anda tetap dapat membuka resume untuk melihat atau menyalin baris.`
+                                : 'Lengkapi data karyawan yang belum ada di aplikasi lalu kirim langsung ke sheet BANK DATA KARYAWAN.'}
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setExportKaryawanTarget(selectedCandidate)}
+                              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[38px] rounded-lg bg-editorial-green hover:bg-emerald-800 text-white text-xs font-bold transition-colors cursor-pointer"
+                            >
+                              <Send className="h-3.5 w-3.5" />
+                              <span>{exportedInfo ? 'Lihat Resume / Ekspor Lagi' : 'Ekspor ke Data Karyawan'}</span>
+                            </button>
+                          </div>
+                        );
+                      })()}
+
                       {/* Alasan Tidak Lolos box (visible when status is Rejected) */}
                       {selectedCandidate.status === 'Rejected' && (
                         <div className="bg-red-50/60 border border-red-200/80 rounded-xl p-3 space-y-1.5">
@@ -2865,6 +2909,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onLogout, adminEmail }) 
           </div>
         </form>
       </AdminModal>
+
+      {/* Export Accepted Candidate → BANK DATA KARYAWAN */}
+      <KaryawanExportModal
+        open={exportKaryawanTarget !== null}
+        applicant={exportKaryawanTarget}
+        officialPosition={exportKaryawanTarget ? getOfficialPositionName(exportKaryawanTarget.jabatanDituju) : ''}
+        onClose={() => setExportKaryawanTarget(null)}
+        onExported={(id, info) => {
+          setExportedKaryawanMap((prev) => ({ ...prev, [id]: info }));
+        }}
+      />
 
       {/* Destructive confirm (non-blocking, replaces native confirm) */}
       <ConfirmDialog
