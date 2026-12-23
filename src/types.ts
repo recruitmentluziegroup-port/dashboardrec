@@ -380,6 +380,7 @@ export interface KaryawanMetaResponse {
   nextNo: number;
   existingCount: number;
   options: KaryawanDropdownOptions;
+  serviceAccountEmail?: string;
   alreadyExists?: boolean;
   existingNo?: string;
   existingNama?: string;

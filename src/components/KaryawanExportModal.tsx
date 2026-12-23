@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -47,8 +47,11 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
   } | null>(null);
   const [forceDuplicate, setForceDuplicate] = useState(false);
   const [copiedTsv, setCopiedTsv] = useState(false);
+  const [copiedEmail, setCopiedEmail] = useState(false);
+  const [serviceEmail, setServiceEmail] = useState<string | null>(null);
   const [tanggalMasukDate, setTanggalMasukDate] = useState('');
   const [tanggalHabisDate, setTanggalHabisDate] = useState('');
+  const duplicateRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open || !applicant) {
@@ -83,6 +86,7 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
       .then((data: KaryawanMetaResponse) => {
         if (cancelled) return;
         setMeta(data);
+        if (data.serviceAccountEmail) setServiceEmail(data.serviceAccountEmail);
         if (data.connected && data.nextNo) {
           setForm((prev) => (prev && prev.no === '' ? { ...prev, no: data.nextNo } : prev));
         }
@@ -175,6 +179,9 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
         body: JSON.stringify({ ...form, forceDuplicate }),
       });
       const json = await res.json().catch(() => ({}));
+      if (json?.serviceAccountEmail) {
+        setServiceEmail(json.serviceAccountEmail);
+      }
 
       if (res.status === 409 && json?.duplicate) {
         setDuplicateInfo({
@@ -182,12 +189,17 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
           existingNama: json.existingNama,
           matchedBy: json.matchedBy,
         });
-        setSubmitError(json.error || 'Kandidat sudah tercatat di BANK DATA KARYAWAN.');
+        const dupMsg = json.error || 'Kandidat sudah tercatat di BANK DATA KARYAWAN.';
+        setSubmitError(dupMsg);
+        toast('error', dupMsg);
+        window.setTimeout(() => duplicateRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50);
         return;
       }
 
       if (!res.ok || !json?.ok) {
-        setSubmitError(json?.error || 'Gagal mengirim data ke BANK DATA KARYAWAN.');
+        const errMsg = json?.error || 'Gagal mengirim data ke BANK DATA KARYAWAN.';
+        setSubmitError(errMsg);
+        toast('error', errMsg);
         return;
       }
 
@@ -202,9 +214,23 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
       });
       onClose();
     } catch {
-      setSubmitError('Terjadi gangguan jaringan saat mengirim data ke spreadsheet tujuan.');
+      const netMsg = 'Terjadi gangguan jaringan saat mengirim data ke spreadsheet tujuan.';
+      setSubmitError(netMsg);
+      toast('error', netMsg);
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleCopyServiceEmail = async () => {
+    if (!serviceEmail) return;
+    try {
+      await navigator.clipboard.writeText(serviceEmail);
+      setCopiedEmail(true);
+      toast('success', 'Email service account disalin. Bagikan sheet sebagai Editor ke email tersebut.');
+      window.setTimeout(() => setCopiedEmail(false), 2500);
+    } catch {
+      toast('error', 'Gagal menyalin email.');
     }
   };
 
@@ -221,43 +247,64 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
       title="Resume & Ekspor ke BANK DATA KARYAWAN"
       subtitle={`${applicant.id} · ${applicant.namaLengkap} · Data pelamar di aplikasi tidak diubah`}
       footer={
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-          <button
-            type="button"
-            onClick={handleCopyTsv}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-xl border border-editorial-border bg-white hover:bg-stone-100 text-xs font-bold text-stone-700 transition-colors cursor-pointer"
-          >
-            {copiedTsv ? <Check className="h-3.5 w-3.5 text-editorial-green" /> : <ClipboardCopy className="h-3.5 w-3.5" />}
-            <span>{copiedTsv ? 'Baris Tersalin' : 'Salin Baris (Tab)'}</span>
-          </button>
+        <div className="space-y-2.5">
+          {submitError && (
+            <div
+              role="alert"
+              className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-editorial-red"
+            >
+              <span className="font-semibold leading-relaxed">{submitError}</span>
+              {serviceEmail && submitError.includes(serviceEmail) && (
+                <button
+                  type="button"
+                  onClick={handleCopyServiceEmail}
+                  className="shrink-0 inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-lg border border-red-200 bg-white hover:bg-red-100 text-[11px] font-bold text-editorial-red cursor-pointer"
+                >
+                  {copiedEmail ? <Check className="h-3 w-3" /> : <ClipboardCopy className="h-3 w-3" />}
+                  <span>{copiedEmail ? 'Disalin' : 'Salin Email'}</span>
+                </button>
+              )}
+            </div>
+          )}
 
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
             <button
               type="button"
-              disabled={submitting}
-              onClick={onClose}
-              className="px-4 py-2 min-h-[40px] rounded-xl border border-editorial-border text-xs font-bold text-stone-600 hover:bg-stone-100 transition-colors cursor-pointer disabled:opacity-50"
+              onClick={handleCopyTsv}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-xl border border-editorial-border bg-white hover:bg-stone-100 text-xs font-bold text-stone-700 transition-colors cursor-pointer"
             >
-              Nanti Saja
+              {copiedTsv ? <Check className="h-3.5 w-3.5 text-editorial-green" /> : <ClipboardCopy className="h-3.5 w-3.5" />}
+              <span>{copiedTsv ? 'Baris Tersalin' : 'Salin Baris (Tab)'}</span>
             </button>
-            <button
-              type="submit"
-              form="karyawan-export-form"
-              disabled={submitting || (duplicateInfo !== null && !forceDuplicate)}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[40px] rounded-xl bg-editorial-green hover:bg-emerald-800 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {submitting ? (
-                <>
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                  <span>Mengirim...</span>
-                </>
-              ) : (
-                <>
-                  <Send className="h-3.5 w-3.5" />
-                  <span>Kirim ke Bank Data Karyawan</span>
-                </>
-              )}
-            </button>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={onClose}
+                className="px-4 py-2 min-h-[40px] rounded-xl border border-editorial-border text-xs font-bold text-stone-600 hover:bg-stone-100 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Nanti Saja
+              </button>
+              <button
+                type="submit"
+                form="karyawan-export-form"
+                disabled={submitting || (duplicateInfo !== null && !forceDuplicate)}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[40px] rounded-xl bg-editorial-green hover:bg-emerald-800 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {submitting ? (
+                  <>
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                    <span>Mengirim...</span>
+                  </>
+                ) : (
+                  <>
+                    <Send className="h-3.5 w-3.5" />
+                    <span>Kirim ke Bank Data Karyawan</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       }
@@ -283,9 +330,24 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
         ) : (
           <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-900">
             <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
-            <div className="space-y-1">
+            <div className="space-y-1.5 min-w-0 flex-1">
               <p className="font-bold">Sheet tujuan belum terhubung</p>
-              <p className="text-[11px] text-amber-800 leading-relaxed">{meta?.error}</p>
+              <p className="text-[11px] text-amber-800 leading-relaxed break-words">{meta?.error}</p>
+              {serviceEmail && (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <code className="text-[11px] font-mono bg-white border border-amber-200 rounded px-2 py-0.5 text-amber-950 break-all">
+                    {serviceEmail}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={handleCopyServiceEmail}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 bg-white hover:bg-amber-100 text-[11px] font-bold text-amber-900 cursor-pointer"
+                  >
+                    {copiedEmail ? <Check className="h-3 w-3 text-editorial-green" /> : <ClipboardCopy className="h-3 w-3" />}
+                    <span>{copiedEmail ? 'Email Disalin' : 'Salin Email'}</span>
+                  </button>
+                </div>
+              )}
               <p className="text-[11px] text-amber-800">
                 Sementara itu, Anda tetap bisa melengkapi form di bawah lalu klik <strong>Salin Baris (Tab)</strong> untuk langsung menempel di Google Sheets.
               </p>
@@ -295,7 +357,7 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
 
         {/* Duplicate warning */}
         {duplicateInfo && (
-          <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-3 text-xs text-amber-950 space-y-2">
+          <div ref={duplicateRef} className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-3 text-xs text-amber-950 space-y-2">
             <div className="flex items-start gap-2">
               <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
               <div>
@@ -316,13 +378,6 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
               />
               <span>Saya yakin ingin tetap menambahkan sebagai baris baru</span>
             </label>
-          </div>
-        )}
-
-        {/* Submit error */}
-        {submitError && (
-          <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-editorial-red font-semibold">
-            {submitError}
           </div>
         )}
 
@@ -710,13 +765,14 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
             </div>
 
             <div className="sm:col-span-2 lg:col-span-3">
-              <label htmlFor="ky-referensi" className={labelCls}>Referensi / Sumber Info (Kol. AD)</label>
+              <label htmlFor="ky-referensi" className={labelCls}>Referensi / Kontak Darurat (Kol. AD)</label>
               <input
                 id="ky-referensi"
                 type="text"
                 value={form.referensi}
                 onChange={(e) => update('referensi', e.target.value)}
                 className={inputCls}
+                placeholder="Contoh: Nofi Setiabudi (Suami) - 085291161423"
               />
             </div>
           </div>

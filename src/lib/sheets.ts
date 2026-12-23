@@ -2411,6 +2411,7 @@ function validateKaryawanPayload(raw: any): KaryawanExportPayload {
 
 export async function getKaryawanMeta(params?: { noKtp?: string; email?: string }): Promise<KaryawanMetaResponse> {
   const { spreadsheetId, sheetTab } = getKaryawanConfig();
+  const serviceAccountEmail = getServiceAccountEmail() || undefined;
   const sheets = getSheetsClient();
   if (!sheets || !spreadsheetId) {
     return {
@@ -2419,6 +2420,7 @@ export async function getKaryawanMeta(params?: { noKtp?: string; email?: string 
       nextNo: 1,
       existingCount: 0,
       options: emptyKaryawanOptions(),
+      serviceAccountEmail,
       error: 'Koneksi Google Sheets belum dikonfigurasi di server (GOOGLE_SERVICE_ACCOUNT_KEY belum terpasang). Anda masih dapat menyalin baris tabulasi dari form ini.',
     };
   }
@@ -2438,6 +2440,7 @@ export async function getKaryawanMeta(params?: { noKtp?: string; email?: string 
       nextNo: info.nextNo,
       existingCount: info.existingCount,
       options: info.options,
+      serviceAccountEmail,
       alreadyExists: info.alreadyExists,
       existingNo: info.existingNo,
       existingNama: info.existingNama,
@@ -2445,11 +2448,15 @@ export async function getKaryawanMeta(params?: { noKtp?: string; email?: string 
     };
   } catch (err: any) {
     const code = err?.code || err?.response?.status;
-    let msg = 'Gagal terhubung ke spreadsheet BANK DATA KARYAWAN.';
+    const rawMsg = String(err?.message || '');
+    console.error('[karyawan] GET error:', code, rawMsg);
+    let msg = `Gagal terhubung ke spreadsheet "${sheetTab}".`;
     if (code === 403 || code === 404) {
-      msg = `Akses ditolak ke tab "${sheetTab}". Pastikan spreadsheet sudah dibagikan (Share) sebagai Editor ke email service account aplikasi.`;
-    } else if (String(err?.message || '').toLowerCase().includes('unable to parse range')) {
+      msg = `Belum punya akses ke tab "${sheetTab}". Bagikan (Share) file spreadsheet sebagai Editor ke email service account${serviceAccountEmail ? `: ${serviceAccountEmail}` : ' aplikasi.'}`;
+    } else if (rawMsg.toLowerCase().includes('unable to parse range')) {
       msg = `Tab "${sheetTab}" tidak ditemukan di spreadsheet tujuan. Periksa nama tab pada KARYAWAN_SHEET_TAB.`;
+    } else if (rawMsg) {
+      msg = `Gagal membaca tab "${sheetTab}": ${rawMsg}`;
     }
     return {
       connected: false,
@@ -2457,6 +2464,7 @@ export async function getKaryawanMeta(params?: { noKtp?: string; email?: string 
       nextNo: 1,
       existingCount: 0,
       options: emptyKaryawanOptions(),
+      serviceAccountEmail,
       error: msg,
     };
   }
@@ -2464,15 +2472,17 @@ export async function getKaryawanMeta(params?: { noKtp?: string; email?: string 
 
 export async function appendKaryawanRow(rawPayload: any): Promise<
   | { ok: true; rowNumber: number; no: number; sheetTab: string }
-  | { ok: false; status: number; error: string; duplicate?: boolean; existingNo?: string; existingNama?: string; matchedBy?: 'ktp' | 'email' }
+  | { ok: false; status: number; error: string; serviceAccountEmail?: string; duplicate?: boolean; existingNo?: string; existingNama?: string; matchedBy?: 'ktp' | 'email' }
 > {
   const payload = validateKaryawanPayload(rawPayload);
   const { spreadsheetId, sheetTab } = getKaryawanConfig();
+  const serviceAccountEmail = getServiceAccountEmail() || undefined;
   const sheets = getSheetsClient();
   if (!sheets || !spreadsheetId) {
     return {
       ok: false,
       status: 503,
+      serviceAccountEmail,
       error: 'Koneksi Google Sheets belum dikonfigurasi di server. Gunakan tombol "Salin Baris (Tab)" atau pasang GOOGLE_SERVICE_ACCOUNT_KEY.',
     };
   }
@@ -2560,17 +2570,23 @@ export async function appendKaryawanRow(rawPayload: any): Promise<
     return { ok: true, rowNumber: r, no: rowNo, sheetTab };
   } catch (err: any) {
     const code = err?.code || err?.response?.status;
+    const rawMsg = String(err?.message || '');
+    console.error('[karyawan] POST error:', code, rawMsg);
     if (code === 403 || code === 404) {
       return {
         ok: false,
         status: 403,
-        error: `Tidak punya izin menulis ke "${sheetTab}". Pastikan file sudah dibagikan (Share) sebagai Editor ke email service account aplikasi.`,
+        serviceAccountEmail,
+        error: `Tidak punya izin menulis ke "${sheetTab}". Pastikan file sudah dibagikan (Share) sebagai Editor (bukan Viewer) ke${serviceAccountEmail ? `: ${serviceAccountEmail}` : ' email service account aplikasi.'}`,
       };
     }
     return {
       ok: false,
       status: 500,
-      error: 'Gagal menulis data ke spreadsheet BANK DATA KARYAWAN.',
+      serviceAccountEmail,
+      error: rawMsg
+        ? `Gagal menulis ke "${sheetTab}": ${rawMsg}`
+        : 'Gagal menulis data ke spreadsheet BANK DATA KARYAWAN.',
     };
   }
 }

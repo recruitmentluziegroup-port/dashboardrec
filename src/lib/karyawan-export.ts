@@ -69,6 +69,23 @@ function extractPendidikanTerakhir(app: Applicant): string {
   return sekolah || jurusan;
 }
 
+/** Format emergency contact references from Step 8 ("8. Referensi") into a concise single-line string. */
+function extractReferensiKontak(app: Applicant): string {
+  const list = Array.isArray(app.referensiKontak) ? app.referensiKontak : [];
+  const entries = list
+    .map((k) => {
+      const nama = (k?.nama || '').trim();
+      const hubungan = (k?.hubungan || '').trim();
+      const telp = (k?.telp || '').trim();
+      if (!nama && !hubungan && !telp) return '';
+      const head = nama && hubungan ? `${nama} (${hubungan})` : nama || (hubungan ? `(${hubungan})` : '');
+      if (head && telp) return `${head} - ${telp}`;
+      return head || telp;
+    })
+    .filter(Boolean);
+  return entries.join('; ');
+}
+
 /** Build a prefilled export resume payload from an Applicant without mutating the Applicant record. */
 export function buildInitialKaryawanPayload(
   app: Applicant,
@@ -85,12 +102,7 @@ export function buildInitialKaryawanPayload(
     (alamatTinggal && rawAlamatKtp && alamatTinggal.toLowerCase() === rawAlamatKtp.toLowerCase());
   const alamatKtp = sameAddress ? 'IDEM' : rawAlamatKtp;
 
-  const referensiParts: string[] = [];
-  if (app.keteranganSumber?.trim()) {
-    referensiParts.push(app.keteranganSumber.trim());
-  } else if (app.sumberInfoLowongan?.trim()) {
-    referensiParts.push(app.sumberInfoLowongan.trim());
-  }
+  const referensi = extractReferensiKontak(app);
 
   return {
     no: nextNo,
@@ -116,7 +128,7 @@ export function buildInitialKaryawanPayload(
     email: (app.emailPribadi || '').trim(),
     emailLeader: '',
     statusPernikahan: (app.statusPernikahan || '').trim(),
-    referensi: referensiParts.join(' - '),
+    referensi,
   };
 }
 
