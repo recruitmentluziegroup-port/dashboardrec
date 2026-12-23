@@ -175,8 +175,23 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
         if (cancelled) return;
         setMeta(data);
         if (data.serviceAccountEmail) setServiceEmail(data.serviceAccountEmail);
-        if (data.connected && data.nextNo) {
-          setForm((prev) => (prev && prev.no === '' ? { ...prev, no: data.nextNo } : prev));
+        if (data.connected) {
+          setForm((prev) => {
+            if (!prev) return prev;
+            const suggestedRow = data.suggestedRowNumber;
+            const matchedEmpty = suggestedRow
+              ? data.emptyRows?.find((er) => er.rowNumber === suggestedRow)
+              : undefined;
+            const autoNo = matchedEmpty?.no ?? data.nextNo;
+            return {
+              ...prev,
+              no: prev.no === '' && autoNo ? autoNo : prev.no,
+              targetRowNumber:
+                prev.targetRowNumber === '' || prev.targetRowNumber === undefined
+                  ? suggestedRow || ''
+                  : prev.targetRowNumber,
+            };
+          });
         }
         if (data.alreadyExists) {
           setDuplicateInfo({
@@ -430,7 +445,11 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
             <div>
               <p className="font-bold">Terhubung ke tab &ldquo;{meta.sheetTab}&rdquo;</p>
               <p className="text-[11px] text-emerald-800/90 mt-0.5">
-                {meta.existingCount} karyawan tercatat · No. urut berikutnya disarankan: <strong>{meta.nextNo}</strong>.
+                {meta.existingCount} karyawan tercatat ·{' '}
+                {meta.suggestedRowNumber ? (
+                  <>Baris kosong pertama: <strong>Baris {meta.suggestedRowNumber}</strong> · </>
+                ) : null}
+                No. urut berikutnya disarankan: <strong>{meta.nextNo}</strong>.
                 Kolom rumus (<em>Sisa Kontrak</em>, <em>Masa Kerja</em>) tidak ditimpa.
               </p>
             </div>
@@ -502,6 +521,76 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            <div>
+              <label htmlFor="ky-target-row" className={labelCls}>
+                Baris Sheet Tujuan
+                {meta?.emptyRows && meta.emptyRows.length > 0 && (
+                  <span className="ml-1.5 text-[9px] font-bold normal-case text-emerald-800 bg-emerald-100 border border-emerald-200 px-1.5 py-0.5 rounded">
+                    {meta.emptyRows.length} kosong
+                  </span>
+                )}
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  id="ky-target-row"
+                  type="number"
+                  min={meta?.dataStartRow || 2}
+                  max={2000}
+                  value={form.targetRowNumber ?? ''}
+                  onChange={(e) => {
+                    const val = e.target.value === '' ? '' : parseInt(e.target.value, 10);
+                    const matched = val !== '' ? meta?.emptyRows?.find((er) => er.rowNumber === val) : undefined;
+                    setForm((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            targetRowNumber: val,
+                            ...(matched?.no ? { no: matched.no } : {}),
+                          }
+                        : prev
+                    );
+                  }}
+                  className={`${inputCls} tabular-nums`}
+                  placeholder={meta?.suggestedRowNumber ? `Baris ${meta.suggestedRowNumber}` : 'Otomatis'}
+                />
+                {meta?.emptyRows && meta.emptyRows.length > 0 && (
+                  <select
+                    aria-label="Pilih cepat baris kosong"
+                    value={
+                      meta.emptyRows.some((er) => er.rowNumber === form.targetRowNumber)
+                        ? String(form.targetRowNumber)
+                        : ''
+                    }
+                    onChange={(e) => {
+                      if (!e.target.value) return;
+                      const chosen = parseInt(e.target.value, 10);
+                      const matched = meta.emptyRows?.find((er) => er.rowNumber === chosen);
+                      setForm((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              targetRowNumber: chosen,
+                              ...(matched?.no ? { no: matched.no } : {}),
+                            }
+                          : prev
+                      );
+                    }}
+                    className="w-[108px] shrink-0 bg-stone-50 border border-editorial-border focus:border-brand-700 focus:bg-white rounded-lg px-2 py-2 text-[11px] font-semibold text-stone-700 outline-none cursor-pointer"
+                  >
+                    <option value="">Kosong…</option>
+                    {meta.emptyRows.map((er) => (
+                      <option key={er.rowNumber} value={er.rowNumber}>
+                        B.{er.rowNumber}{er.no ? ` (#${er.no})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+              <span className="block text-[10px] text-stone-500 mt-0.5">
+                Hanya baris kosong (Nama kosong) yang bisa ditulis.
+              </span>
+            </div>
+
             <div>
               <label htmlFor="ky-no" className={labelCls}>No. Urut (Kol. A)</label>
               <input

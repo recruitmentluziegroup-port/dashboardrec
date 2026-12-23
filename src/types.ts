@@ -338,6 +338,7 @@ export interface BudgetIklanResponse {
 
 export interface KaryawanExportPayload {
   no?: number | '';
+  targetRowNumber?: number | '';
   nama: string;
   nik: string;
   jk: 'L' | 'P' | '';
@@ -379,6 +380,9 @@ export interface KaryawanMetaResponse {
   sheetTab: string;
   nextNo: number;
   existingCount: number;
+  suggestedRowNumber?: number;
+  dataStartRow?: number;
+  emptyRows?: Array<{ rowNumber: number; no?: number }>;
   options: KaryawanDropdownOptions;
   serviceAccountEmail?: string;
   alreadyExists?: boolean;

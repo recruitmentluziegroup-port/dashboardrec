@@ -2288,9 +2288,10 @@ function analyzeKaryawanRows(rows: any[][], checkKtp?: string, checkEmail?: stri
   }
   const dataStartIdx = headerRowIdx >= 0 ? headerRowIdx + 1 : 3;
 
-  let lastDataRowIdx = dataStartIdx - 1;
+  let lastFilledIdx = dataStartIdx - 1;
   let maxNo = 0;
   let existingCount = 0;
+  const emptyRows: Array<{ rowNumber: number; no?: number }> = [];
 
   const normKtp = normalizeDigits(checkKtp);
   const normEmail = String(checkEmail ?? '').trim().toLowerCase();
@@ -2304,38 +2305,47 @@ function analyzeKaryawanRows(rows: any[][], checkKtp?: string, checkEmail?: stri
     const r = rows[i] || [];
     const noRaw = String(r[0] ?? '').trim();
     const namaRaw = String(r[1] ?? '').trim();
-    if (noRaw || namaRaw) {
-      lastDataRowIdx = i;
-      if (namaRaw) existingCount++;
-      const parsedNo = parseInt(noRaw.replace(/[^\d]/g, ''), 10);
-      if (!Number.isNaN(parsedNo) && parsedNo > maxNo) maxNo = parsedNo;
-    }
+    const parsedNo = parseInt(noRaw.replace(/[^\d]/g, ''), 10);
+    const validNo = !Number.isNaN(parsedNo) && parsedNo > 0 ? parsedNo : undefined;
 
-    if (!alreadyExists && namaRaw) {
-      if (normKtp.length >= 8) {
-        const rowKtp = normalizeDigits(r[20]); // col U
-        if (rowKtp && rowKtp === normKtp) {
-          alreadyExists = true;
-          existingNo = noRaw || undefined;
-          existingNama = namaRaw;
-          matchedBy = 'ktp';
+    if (namaRaw) {
+      lastFilledIdx = i;
+      existingCount++;
+      if (validNo && validNo > maxNo) maxNo = validNo;
+
+      if (!alreadyExists) {
+        if (normKtp.length >= 8) {
+          const rowKtp = normalizeDigits(r[20]); // col U
+          if (rowKtp && rowKtp === normKtp) {
+            alreadyExists = true;
+            existingNo = noRaw || undefined;
+            existingNama = namaRaw;
+            matchedBy = 'ktp';
+          }
+        }
+        if (!alreadyExists && normEmail) {
+          const rowEmail = String(r[22] ?? '').trim().toLowerCase(); // col W
+          if (rowEmail && rowEmail === normEmail) {
+            alreadyExists = true;
+            existingNo = noRaw || undefined;
+            existingNama = namaRaw;
+            matchedBy = 'email';
+          }
         }
       }
-      if (!alreadyExists && normEmail) {
-        const rowEmail = String(r[22] ?? '').trim().toLowerCase(); // col W
-        if (rowEmail && rowEmail === normEmail) {
-          alreadyExists = true;
-          existingNo = noRaw || undefined;
-          existingNama = namaRaw;
-          matchedBy = 'email';
-        }
-      }
+    } else if (emptyRows.length < 50) {
+      emptyRows.push(validNo ? { rowNumber: i + 1, no: validNo } : { rowNumber: i + 1 });
     }
   }
 
+  const suggestedRowNumber = emptyRows.length > 0 ? emptyRows[0].rowNumber : lastFilledIdx + 2;
+
   return {
     dataStartIdx,
-    targetRowNumber: lastDataRowIdx + 2, // 1-based next empty row
+    dataStartRow: dataStartIdx + 1,
+    targetRowNumber: suggestedRowNumber,
+    suggestedRowNumber,
+    emptyRows,
     nextNo: maxNo + 1,
     existingCount,
     options: {
@@ -2385,6 +2395,15 @@ function validateKaryawanPayload(raw: any): KaryawanExportPayload {
     no = parsedNo;
   }
 
+  let targetRowNumber: number | '' = '';
+  if (raw?.targetRowNumber !== '' && raw?.targetRowNumber !== undefined && raw?.targetRowNumber !== null) {
+    const parsedRow = Number(raw.targetRowNumber);
+    if (!Number.isInteger(parsedRow) || parsedRow < 2 || parsedRow > 2000) {
+      throw new Error('Baris tujuan harus berupa angka baris valid (2–2000).');
+    }
+    targetRowNumber = parsedRow;
+  }
+
   let umur: number | '' = '';
   if (raw?.umur !== '' && raw?.umur !== undefined && raw?.umur !== null) {
     const parsedUmur = Number(raw.umur);
@@ -2402,6 +2421,7 @@ function validateKaryawanPayload(raw: any): KaryawanExportPayload {
 
   return {
     no,
+    targetRowNumber,
     nama,
     nik,
     jk: jkRaw as 'L' | 'P' | '',
@@ -2459,6 +2479,9 @@ export async function getKaryawanMeta(params?: { noKtp?: string; email?: string 
       sheetTab,
       nextNo: info.nextNo,
       existingCount: info.existingCount,
+      suggestedRowNumber: info.suggestedRowNumber,
+      dataStartRow: info.dataStartRow,
+      emptyRows: info.emptyRows,
       options: info.options,
       serviceAccountEmail,
       alreadyExists: info.alreadyExists,
@@ -2529,7 +2552,25 @@ export async function appendKaryawanRow(rawPayload: any): Promise<
       };
     }
 
-    const r = info.targetRowNumber;
+    let r = info.suggestedRowNumber;
+    if (payload.targetRowNumber !== '' && payload.targetRowNumber !== undefined) {
+      if (payload.targetRowNumber < info.dataStartRow) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Baris ${payload.targetRowNumber} berada di area header. Pilih baris ${info.dataStartRow} atau lebih besar.`,
+        };
+      }
+      const existingAtTarget = String(rows[payload.targetRowNumber - 1]?.[1] ?? '').trim();
+      if (existingAtTarget) {
+        return {
+          ok: false,
+          status: 409,
+          error: `Baris ${payload.targetRowNumber} sudah terisi atas nama "${existingAtTarget}". Pilih baris lain yang masih kosong.`,
+        };
+      }
+      r = payload.targetRowNumber;
+    }
     const rowNo = payload.no === '' || payload.no === undefined ? info.nextNo : payload.no;
 
     // Inspect target row formulas so pre-filled formula cells (e.g. K, M, R) are never overwritten
@@ -2598,6 +2639,14 @@ export async function appendKaryawanRow(rawPayload: any): Promise<
         status: 403,
         serviceAccountEmail,
         error: `Tidak punya izin menulis ke "${sheetTab}". Pastikan file sudah dibagikan (Share) sebagai Editor (bukan Viewer) ke${serviceAccountEmail ? `: ${serviceAccountEmail}` : ' email service account aplikasi.'}`,
+      };
+    }
+    if (rawMsg.toLowerCase().includes('exceeds grid limits')) {
+      return {
+        ok: false,
+        status: 400,
+        serviceAccountEmail,
+        error: `Baris tujuan melebihi batas baris di sheet "${sheetTab}". Pilih baris yang masih kosong atau tambahkan baris baru di Google Sheets terlebih dahulu.`,
       };
     }
     return {
