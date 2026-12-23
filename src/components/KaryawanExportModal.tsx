@@ -10,7 +10,13 @@ import {
 } from 'lucide-react';
 import type { Applicant, KaryawanExportPayload, KaryawanMetaResponse } from '../types';
 import { AdminModal } from './dashboard/AdminModal';
-import { buildInitialKaryawanPayload, buildKaryawanTsvRow, formatTanggalIndo, hitungUmur } from '../lib/karyawan-export';
+import {
+  buildInitialKaryawanPayload,
+  buildKaryawanTsvRow,
+  DEFAULT_DIVISI_OPTIONS,
+  formatTanggalIndo,
+  hitungUmur,
+} from '../lib/karyawan-export';
 import { useToast } from './ui/Toast';
 
 interface KaryawanExportModalProps {
@@ -26,6 +32,85 @@ const inputCls =
 const labelCls = 'block text-[10px] font-bold uppercase tracking-wider text-stone-500 mb-1';
 const missingBadgeCls =
   'ml-1.5 text-[9px] font-extrabold uppercase tracking-wider text-amber-800 bg-amber-100 border border-amber-200 px-1.5 py-0.5 rounded';
+const requiredBadgeCls =
+  'ml-1.5 text-[9px] font-extrabold uppercase tracking-wider text-red-800 bg-red-100 border border-red-200 px-1.5 py-0.5 rounded';
+
+const CUSTOM_OPT = '__CUSTOM__';
+
+function mergeOptions(...lists: Array<readonly string[] | undefined>): string[] {
+  const seen = new Map<string, string>();
+  for (const list of lists) {
+    if (!list) continue;
+    for (const raw of list) {
+      const clean = String(raw || '').trim();
+      if (!clean || clean === '-') continue;
+      const key = clean.toLowerCase();
+      if (!seen.has(key)) seen.set(key, clean);
+    }
+  }
+  return Array.from(seen.values());
+}
+
+interface SelectOrCustomProps {
+  id: string;
+  value: string;
+  options: string[];
+  placeholder: string;
+  onChange: (value: string) => void;
+}
+
+const SelectOrCustom: React.FC<SelectOrCustomProps> = ({ id, value, options, placeholder, onChange }) => {
+  const [customMode, setCustomMode] = useState(false);
+  const allOptions = value && !options.some((o) => o.toLowerCase() === value.toLowerCase())
+    ? [value, ...options]
+    : options;
+
+  if (customMode) {
+    return (
+      <div className="flex items-center gap-1.5">
+        <input
+          id={id}
+          type="text"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          className={inputCls}
+          placeholder={`Ketik ${placeholder.replace(/^—\s*|\s*—$/g, '').toLowerCase()}...`}
+          autoFocus
+        />
+        <button
+          type="button"
+          onClick={() => setCustomMode(false)}
+          className="shrink-0 px-2 py-2 rounded-lg border border-editorial-border bg-white hover:bg-stone-100 text-[10px] font-bold text-stone-600 cursor-pointer"
+          title="Kembali ke daftar pilihan"
+        >
+          Daftar
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <select
+      id={id}
+      value={allOptions.find((o) => o.toLowerCase() === value.toLowerCase()) || ''}
+      onChange={(e) => {
+        if (e.target.value === CUSTOM_OPT) {
+          setCustomMode(true);
+          onChange('');
+          return;
+        }
+        onChange(e.target.value);
+      }}
+      className={`${inputCls} cursor-pointer`}
+    >
+      <option value="">{placeholder}</option>
+      {allOptions.map((opt) => (
+        <option key={opt} value={opt}>{opt}</option>
+      ))}
+      <option value={CUSTOM_OPT}>+ Lainnya (ketik manual)...</option>
+    </select>
+  );
+};
 
 export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
   open,
@@ -51,6 +136,8 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
   const [serviceEmail, setServiceEmail] = useState<string | null>(null);
   const [tanggalMasukDate, setTanggalMasukDate] = useState('');
   const [tanggalHabisDate, setTanggalHabisDate] = useState('');
+  const [nikError, setNikError] = useState(false);
+  const nikInputRef = useRef<HTMLInputElement>(null);
   const duplicateRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -59,6 +146,7 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
     }
     setForm(buildInitialKaryawanPayload(applicant, officialPosition, ''));
     setSubmitError(null);
+    setNikError(false);
     setDuplicateInfo(null);
     setForceDuplicate(false);
     setCopiedTsv(false);
@@ -162,11 +250,25 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
     if (e) e.preventDefault();
     if (submitting) return;
     if (!form.nama.trim()) {
-      setSubmitError('Nama lengkap wajib diisi.');
+      const msg = 'Nama lengkap wajib diisi.';
+      setSubmitError(msg);
+      toast('error', msg);
+      return;
+    }
+    if (!form.nik.trim()) {
+      const msg = 'NIK Karyawan wajib diisi dan tidak boleh kosong.';
+      setNikError(true);
+      setSubmitError(msg);
+      toast('error', msg);
+      window.setTimeout(() => {
+        nikInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        nikInputRef.current?.focus();
+      }, 50);
       return;
     }
 
     setSubmitting(true);
+    setNikError(false);
     setSubmitError(null);
     try {
       const token = localStorage.getItem('luzie_admin_token');
@@ -236,6 +338,12 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
 
   const isPkwtt = form.statusKaryawan.trim().toUpperCase() === 'PKWTT';
   const opts = meta?.options;
+  const divisiOptions = mergeOptions(DEFAULT_DIVISI_OPTIONS, opts?.divisi);
+  const posisiOptions = mergeOptions(['STAFF', 'SUPERVISOR', 'MANAGER', 'LEADER'], opts?.posisi);
+  const liniBisnisOptions = mergeOptions(opts?.liniBisnis);
+  const holdingOptions = mergeOptions(opts?.holding);
+  const statusKaryawanOptions = mergeOptions(['PKWT', 'PKWTT', 'Probation', 'Magang'], opts?.statusKaryawan);
+  const statusPernikahanOptions = mergeOptions(['Single', 'Tunangan', 'Menikah', 'Bercerai'], opts?.statusPernikahan);
 
   return (
     <AdminModal
@@ -309,7 +417,7 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
         </div>
       }
     >
-      <form id="karyawan-export-form" onSubmit={handleSubmit} className="space-y-5">
+      <form id="karyawan-export-form" noValidate onSubmit={handleSubmit} className="space-y-5">
         {/* Connection status banner */}
         {loadingMeta ? (
           <div className="flex items-center gap-2 rounded-xl border border-editorial-border bg-stone-50 px-3.5 py-2.5 text-xs text-stone-600">
@@ -390,7 +498,7 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
             </h4>
           </div>
           <p className="text-[11px] text-stone-500 -mt-1">
-            Kolom ini belum tersedia di formulir pelamar. Isi sebelum dikirim agar langsung rapi di spreadsheet (boleh dikosongkan bila belum ada).
+            Kolom ini belum tersedia di formulir pelamar. <strong>NIK wajib diisi</strong>, kolom lain boleh dikosongkan bila belum ada.
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -409,18 +517,32 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
 
             <div>
               <label htmlFor="ky-nik" className={labelCls}>
-                NIK Karyawan (Kol. C)
-                <span className={missingBadgeCls}>Manual</span>
+                NIK Karyawan (Kol. C) <span className="text-editorial-red">*</span>
+                <span className={requiredBadgeCls}>Wajib</span>
               </label>
               <input
+                ref={nikInputRef}
                 id="ky-nik"
                 type="text"
+                required
+                aria-invalid={nikError}
                 maxLength={50}
                 value={form.nik}
-                onChange={(e) => update('nik', e.target.value)}
-                className={inputCls}
+                onChange={(e) => {
+                  update('nik', e.target.value);
+                  if (nikError && e.target.value.trim()) {
+                    setNikError(false);
+                    setSubmitError(null);
+                  }
+                }}
+                className={`${inputCls} ${nikError ? 'border-editorial-red bg-red-50/40 focus:border-editorial-red' : ''}`}
                 placeholder="Contoh: 26.12.01"
               />
+              {nikError && (
+                <span className="block text-[10px] font-semibold text-editorial-red mt-0.5">
+                  NIK tidak boleh kosong.
+                </span>
+              )}
             </div>
 
             <div>
@@ -442,38 +564,24 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
                 Posisi (Kol. E)
                 <span className={missingBadgeCls}>Manual</span>
               </label>
-              <input
+              <SelectOrCustom
                 id="ky-posisi"
-                type="text"
-                list="ky-posisi-opts"
                 value={form.posisi}
-                onChange={(e) => update('posisi', e.target.value)}
-                className={inputCls}
-                placeholder="STAFF"
+                options={posisiOptions}
+                placeholder="— Pilih Posisi —"
+                onChange={(v) => update('posisi', v)}
               />
-              <datalist id="ky-posisi-opts">
-                {(opts?.posisi || []).map((v) => (
-                  <option key={v} value={v} />
-                ))}
-              </datalist>
             </div>
 
             <div>
               <label htmlFor="ky-divisi" className={labelCls}>Divisi (Kol. F)</label>
-              <input
+              <SelectOrCustom
                 id="ky-divisi"
-                type="text"
-                list="ky-divisi-opts"
                 value={form.divisi}
-                onChange={(e) => update('divisi', e.target.value)}
-                className={inputCls}
-                placeholder="Contoh: Operasional / Umum"
+                options={divisiOptions}
+                placeholder="— Pilih Divisi —"
+                onChange={(v) => update('divisi', v)}
               />
-              <datalist id="ky-divisi-opts">
-                {(opts?.divisi || []).map((v) => (
-                  <option key={v} value={v} />
-                ))}
-              </datalist>
             </div>
 
             <div>
@@ -481,20 +589,13 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
                 Lini Bisnis (Kol. G)
                 <span className={missingBadgeCls}>Manual</span>
               </label>
-              <input
+              <SelectOrCustom
                 id="ky-lini"
-                type="text"
-                list="ky-lini-opts"
                 value={form.liniBisnis}
-                onChange={(e) => update('liniBisnis', e.target.value)}
-                className={inputCls}
-                placeholder="Contoh: LBM / NUMETA"
+                options={liniBisnisOptions}
+                placeholder="— Pilih Lini Bisnis —"
+                onChange={(v) => update('liniBisnis', v)}
               />
-              <datalist id="ky-lini-opts">
-                {(opts?.liniBisnis || []).map((v) => (
-                  <option key={v} value={v} />
-                ))}
-              </datalist>
             </div>
 
             <div>
@@ -502,20 +603,13 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
                 Holding (Kol. O)
                 <span className={missingBadgeCls}>Manual</span>
               </label>
-              <input
+              <SelectOrCustom
                 id="ky-holding"
-                type="text"
-                list="ky-holding-opts"
                 value={form.holding}
-                onChange={(e) => update('holding', e.target.value)}
-                className={inputCls}
-                placeholder="Contoh: BASYIROH 2 / DUA"
+                options={holdingOptions}
+                placeholder="— Pilih Holding —"
+                onChange={(v) => update('holding', v)}
               />
-              <datalist id="ky-holding-opts">
-                {(opts?.holding || []).map((v) => (
-                  <option key={v} value={v} />
-                ))}
-              </datalist>
             </div>
 
             <div>
@@ -523,20 +617,13 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
                 Status Karyawan (Kol. I)
                 <span className={missingBadgeCls}>Manual</span>
               </label>
-              <input
+              <SelectOrCustom
                 id="ky-status-karyawan"
-                type="text"
-                list="ky-status-karyawan-opts"
                 value={form.statusKaryawan}
-                onChange={(e) => handleStatusKaryawanChange(e.target.value)}
-                className={inputCls}
-                placeholder="PKWT / PKWTT / Probation"
+                options={statusKaryawanOptions}
+                placeholder="— Pilih Status —"
+                onChange={handleStatusKaryawanChange}
               />
-              <datalist id="ky-status-karyawan-opts">
-                {(opts?.statusKaryawan || []).map((v) => (
-                  <option key={v} value={v} />
-                ))}
-              </datalist>
             </div>
 
             <div>
@@ -693,19 +780,13 @@ export const KaryawanExportModal: React.FC<KaryawanExportModalProps> = ({
 
             <div>
               <label htmlFor="ky-status-nikah" className={labelCls}>Status Pernikahan (Kol. AC)</label>
-              <input
+              <SelectOrCustom
                 id="ky-status-nikah"
-                type="text"
-                list="ky-status-nikah-opts"
                 value={form.statusPernikahan}
-                onChange={(e) => update('statusPernikahan', e.target.value)}
-                className={inputCls}
+                options={statusPernikahanOptions}
+                placeholder="— Pilih Status —"
+                onChange={(v) => update('statusPernikahan', v)}
               />
-              <datalist id="ky-status-nikah-opts">
-                {(opts?.statusPernikahan || []).map((v) => (
-                  <option key={v} value={v} />
-                ))}
-              </datalist>
             </div>
 
             <div className="sm:col-span-2">

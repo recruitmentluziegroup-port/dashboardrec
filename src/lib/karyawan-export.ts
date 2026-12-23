@@ -86,6 +86,24 @@ function extractReferensiKontak(app: Applicant): string {
   return entries.join('; ');
 }
 
+/** Official Divisi dropdown values matching Google Sheets data validation rules. */
+export const DEFAULT_DIVISI_OPTIONS: readonly string[] = [
+  'Management',
+  'CS H1',
+  'ADV H2',
+  'Operasional H1',
+  'IT&Data',
+  'Marketplace',
+  'Keuangan',
+  'HRGA',
+  'MJO',
+  'Umum',
+  'CRM H2',
+  'Livestream',
+  'Digital Investment',
+  'Tukugawanet',
+];
+
 /** Build a prefilled export resume payload from an Applicant without mutating the Applicant record. */
 export function buildInitialKaryawanPayload(
   app: Applicant,
@@ -102,6 +120,9 @@ export function buildInitialKaryawanPayload(
     (alamatTinggal && rawAlamatKtp && alamatTinggal.toLowerCase() === rawAlamatKtp.toLowerCase());
   const alamatKtp = sameAddress ? 'IDEM' : rawAlamatKtp;
 
+  const candidatePos = (officialPosition || app.jabatanDituju || '').trim().toLowerCase();
+  const matchedDivisi = DEFAULT_DIVISI_OPTIONS.find((d) => d.toLowerCase() === candidatePos) || '';
+
   const referensi = extractReferensiKontak(app);
 
   return {
@@ -110,7 +131,7 @@ export function buildInitialKaryawanPayload(
     nik: '',
     jk,
     posisi: 'STAFF',
-    divisi: (officialPosition || app.jabatanDituju || '').trim(),
+    divisi: matchedDivisi,
     liniBisnis: '',
     tanggalMasuk: formatTanggalIndo(app.dapatMulaiBekerja),
     statusKaryawan: '',

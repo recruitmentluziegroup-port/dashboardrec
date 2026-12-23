@@ -1216,10 +1216,27 @@ function getKaryawanCfg() {
   };
 }
 
+const DEFAULT_KARYAWAN_DIVISI = [
+  'Management',
+  'CS H1',
+  'ADV H2',
+  'Operasional H1',
+  'IT&Data',
+  'Marketplace',
+  'Keuangan',
+  'HRGA',
+  'MJO',
+  'Umum',
+  'CRM H2',
+  'Livestream',
+  'Digital Investment',
+  'Tukugawanet',
+];
+
 function emptyKaryawanOpts() {
   return {
     posisi: ['STAFF', 'SUPERVISOR', 'MANAGER', 'LEADER'],
-    divisi: [] as string[],
+    divisi: [...DEFAULT_KARYAWAN_DIVISI],
     liniBisnis: [] as string[],
     statusKaryawan: ['PKWT', 'PKWTT', 'Probation', 'Magang'],
     keaktifan: ['Aktif', 'Nonaktif'],
@@ -1307,7 +1324,7 @@ function analyzeKaryawanSheet(rows: any[][], checkKtp?: string, checkEmail?: str
     existingCount,
     options: {
       posisi: collectKaryawanUnique(rows, dataStartIdx, 4, ['STAFF', 'SUPERVISOR', 'MANAGER', 'LEADER']),
-      divisi: collectKaryawanUnique(rows, dataStartIdx, 5),
+      divisi: collectKaryawanUnique(rows, dataStartIdx, 5, DEFAULT_KARYAWAN_DIVISI),
       liniBisnis: collectKaryawanUnique(rows, dataStartIdx, 6),
       statusKaryawan: collectKaryawanUnique(rows, dataStartIdx, 8, ['PKWT', 'PKWTT', 'Probation', 'Magang']),
       keaktifan: collectKaryawanUnique(rows, dataStartIdx, 11, ['Aktif', 'Nonaktif']),
@@ -1401,6 +1418,9 @@ async function writeKaryawanRow(raw: any) {
   const nama = sanitizeKaryawanVal(raw?.nama, 150);
   if (!nama) return { ok: false, status: 400, error: 'Nama lengkap wajib diisi.' };
 
+  const nik = sanitizeKaryawanVal(raw?.nik, 50);
+  if (!nik) return { ok: false, status: 400, error: 'NIK Karyawan wajib diisi dan tidak boleh kosong.' };
+
   const jkRaw = String(raw?.jk ?? '').trim().toUpperCase();
   if (jkRaw !== '' && jkRaw !== 'L' && jkRaw !== 'P') {
     return { ok: false, status: 400, error: 'Jenis kelamin harus L, P, atau kosong.' };
@@ -1493,7 +1513,7 @@ async function writeKaryawanRow(raw: any) {
       values: [[
         rowNo,
         nama,
-        sanitizeKaryawanVal(raw?.nik, 50),
+        nik,
         jkRaw,
         sanitizeKaryawanVal(raw?.posisi, 100),
         sanitizeKaryawanVal(raw?.divisi, 120),

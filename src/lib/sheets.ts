@@ -2220,10 +2220,27 @@ function getKaryawanConfig() {
   };
 }
 
+const DEFAULT_KARYAWAN_DIVISI = [
+  'Management',
+  'CS H1',
+  'ADV H2',
+  'Operasional H1',
+  'IT&Data',
+  'Marketplace',
+  'Keuangan',
+  'HRGA',
+  'MJO',
+  'Umum',
+  'CRM H2',
+  'Livestream',
+  'Digital Investment',
+  'Tukugawanet',
+];
+
 function emptyKaryawanOptions(): KaryawanDropdownOptions {
   return {
     posisi: ['STAFF', 'SUPERVISOR', 'MANAGER', 'LEADER'],
-    divisi: [],
+    divisi: [...DEFAULT_KARYAWAN_DIVISI],
     liniBisnis: [],
     statusKaryawan: ['PKWT', 'PKWTT', 'Probation', 'Magang'],
     keaktifan: ['Aktif', 'Nonaktif'],
@@ -2323,7 +2340,7 @@ function analyzeKaryawanRows(rows: any[][], checkKtp?: string, checkEmail?: stri
     existingCount,
     options: {
       posisi: collectUnique(rows, dataStartIdx, 4, ['STAFF', 'SUPERVISOR', 'MANAGER', 'LEADER']),
-      divisi: collectUnique(rows, dataStartIdx, 5),
+      divisi: collectUnique(rows, dataStartIdx, 5, DEFAULT_KARYAWAN_DIVISI),
       liniBisnis: collectUnique(rows, dataStartIdx, 6),
       statusKaryawan: collectUnique(rows, dataStartIdx, 8, ['PKWT', 'PKWTT', 'Probation', 'Magang']),
       keaktifan: collectUnique(rows, dataStartIdx, 11, ['Aktif', 'Nonaktif']),
@@ -2340,6 +2357,9 @@ function analyzeKaryawanRows(rows: any[][], checkKtp?: string, checkEmail?: stri
 function validateKaryawanPayload(raw: any): KaryawanExportPayload {
   const nama = sanitizeKaryawanText(raw?.nama, 150);
   if (!nama) throw new Error('Nama lengkap wajib diisi.');
+
+  const nik = sanitizeKaryawanText(raw?.nik, 50);
+  if (!nik) throw new Error('NIK Karyawan wajib diisi dan tidak boleh kosong.');
 
   const jkRaw = String(raw?.jk ?? '').trim().toUpperCase();
   if (jkRaw !== '' && jkRaw !== 'L' && jkRaw !== 'P') {
@@ -2383,7 +2403,7 @@ function validateKaryawanPayload(raw: any): KaryawanExportPayload {
   return {
     no,
     nama,
-    nik: sanitizeKaryawanText(raw?.nik, 50),
+    nik,
     jk: jkRaw as 'L' | 'P' | '',
     posisi: sanitizeKaryawanText(raw?.posisi, 100),
     divisi: sanitizeKaryawanText(raw?.divisi, 120),
